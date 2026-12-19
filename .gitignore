@@ -1,0 +1,11 @@
+# macOS
+.DS_Store
+
+# 构建产物
+.build/
+.artifacts/
+AIQuota.app/
+AppIcon.icns
+
+# 本地开发记录（含个人环境信息，不公开）
+tasks/
