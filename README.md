@@ -1,85 +1,186 @@
 # AIQuota
 
-macOS 菜单栏里的 AI 订阅额度监控工具：常驻菜单栏，显示各家剩余额度/余额，点开面板看每个窗口的余量与重置倒计时。附带一个独立的命令行工具 `aiquota-cli`，输出单行 JSON，便于脚本或其他面板调用。
+**A tiny macOS menu bar app that keeps an eye on your AI subscription quotas and balances — OpenCode Go, Kimi, MiniMax, DeepSeek, and local GLM usage — with a scriptable JSON CLI included.**
 
-纯 Swift 编写（SwiftUI + AppKit），无第三方依赖；用系统自带的 `swiftc` 直接编译打包，不需要 Xcode 工程。
+macOS 菜单栏里的 AI 订阅额度监控工具：常驻菜单栏显示各家剩余额度/余额，点开面板看每个窗口的余量与重置倒计时；附带输出 JSON 的命令行工具 `aiquota-cli`。
 
-## 监控的 provider
+<p align="center">
+  <a href="https://github.com/Shujun-Chen/AIQuota"><img src="https://img.shields.io/badge/Swift-6-orange?style=flat-square&logo=swift" alt="Swift 6"></a>
+  <a href="https://github.com/Shujun-Chen/AIQuota"><img src="https://img.shields.io/badge/platform-macOS%2026%2B-blue?style=flat-square&logo=apple" alt="macOS 26+"></a>
+  <a href="https://github.com/Shujun-Chen/AIQuota/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License"></a>
+  <a href="https://github.com/Shujun-Chen/AIQuota"><img src="https://img.shields.io/badge/version-1.0-informational?style=flat-square" alt="Version 1.0"></a>
+  <a href="https://github.com/Shujun-Chen/AIQuota"><img src="https://img.shields.io/github/stars/Shujun-Chen/AIQuota?style=flat-square&logo=github" alt="GitHub stars"></a>
+  <a href="https://github.com/Shujun-Chen/AIQuota/commits/main"><img src="https://img.shields.io/github/last-commit/Shujun-Chen/AIQuota?style=flat-square" alt="Last commit"></a>
+</p>
 
-- OpenCode Go：opencode.ai 用量接口（Bearer key），展示 5 小时 / 周 / 月三个窗口的剩余百分比
-- Kimi：Kimi Code 桌面端登录态（OAuth）或本地配置的 API key，展示各窗口剩余百分比，也用于账号显示名
-- MiniMax：Coding Plan 订阅用量 + 积分余额接口，展示订阅窗口剩余百分比与积分余额
-- DeepSeek：账户余额接口，展示余额金额（不画进度条）
-- GLM（本地用量）：本机 SQLite 里的 token 用量记录，展示近 7 天累计 token 与最近调用时间（非官方余量）
+English | [中文](README.zh-CN.md)
 
-面板默认展示 OpenCode Go、Kimi、MiniMax、DeepSeek；GLM 只因没有官方余量接口而以「本地用量」形式存在，OpenDesign 已停止支持。
+## Table of Contents
 
-## 构建
+- [Why AIQuota](#why-aiquota)
+- [Features](#features)
+- [Providers](#providers)
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [Usage](#usage)
+- [Configuration](#configuration)
+- [How it works](#how-it-works)
+- [Project layout](#project-layout)
+- [FAQ](#faq)
+- [Roadmap](#roadmap)
+- [Contributing](#contributing)
+- [License](#license)
+- [Acknowledgements](#acknowledgements)
 
-要求 macOS 26+、Xcode Command Line Tools（`swiftc` 6.4+）。
+## Why AIQuota
+
+AI coding subscriptions come with several rolling windows (5-hour, weekly, monthly) and sometimes credits. Checking each provider's console every time is tedious. AIQuota sits in your menu bar, shows the tightest remaining quota at a glance, and opens a panel with every window and its reset countdown.
+
+It is written in plain Swift (SwiftUI + AppKit) with **no third-party dependencies** and built directly with `swiftc` — no Xcode project required.
+
+## Features
+
+- 🧭 **Menu bar resident** — `LSUIElement` app with no Dock icon; the menu bar label surfaces the lowest remaining quota.
+- 📊 **Per-window breakdown** — each provider shows its windows (e.g. 5-hour / weekly / monthly) with remaining percentage and reset countdown; balance providers show an amount instead of a bar.
+- ⏱ **Fresh on launch and on open** — refreshes immediately when the app starts, every 15 minutes afterwards, and whenever the panel is opened.
+- 🖥 **Standalone JSON CLI** — `aiquota-cli` prints a single line of JSON with every displayed provider; one provider failing never hides the others.
+- 🔐 **No secrets in source** — credentials are read at runtime from local config/credential files; nothing is hard-coded and nothing is sent anywhere except the providers' own endpoints.
+- 🧱 **Zero dependencies** — only system frameworks (SwiftUI, AppKit, Foundation, SQLite3); builds with Command Line Tools.
+
+## Providers
+
+- **OpenCode Go** — reads the usage endpoint with a Bearer API key; shows remaining percentage for the 5-hour, weekly and monthly windows.
+- **Kimi** — uses the Kimi Code desktop login (OAuth) or a locally configured API key; shows remaining percentage per window and the account display name.
+- **MiniMax** — Coding Plan subscription usage plus the credits balance endpoint; shows subscription windows and credit balance.
+- **DeepSeek** — account balance endpoint; shows the balance amount (no progress bar).
+- **GLM (local usage only)** — no official remaining-quota API, so it reports token usage aggregated from a local SQLite database for the last 7 days and the last call time. It is labelled as local usage, not official quota.
+
+The panel and the menu bar summary include OpenCode Go, Kimi, MiniMax and DeepSeek. GLM has no official remaining-quota API, so it is not in the panel; it is kept in source only as a local-usage estimate. OpenDesign is no longer displayed (its credentials expired).
+
+## Installation
+
+Requirements: macOS 26 or later (arm64), Xcode Command Line Tools with `swiftc` 6.4+.
 
 ```bash
+git clone https://github.com/Shujun-Chen/AIQuota.git
+cd AIQuota
 bash build.sh
 ```
 
-脚本会用 `swiftc` 编译并打包 `AIQuota.app`（ad-hoc 签名），同时编译命令行版 `aiquota-cli` 并复制到 `~/.minimax/aiQuota/bin/aiquota-cli`。
+The script compiles and assembles `AIQuota.app` (ad-hoc signed) and builds the command-line tool, copying it to `~/.minimax/aiQuota/bin/aiquota-cli`.
 
-可选环境变量：`AIQUOTA_SDK` 指定 SDK 路径（默认 `/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk`）。
+Optional: set `AIQUOTA_SDK` to point at another SDK path (default `/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk`).
 
-运行：
+## Quick Start
 
 ```bash
+bash build.sh
 open AIQuota.app
 ```
 
-## 命令行输出
+Console output of the CLI (one JSON object per line):
 
 ```bash
 ~/.minimax/aiQuota/bin/aiquota-cli
 # {"generatedAt":"2026-12-05T02:40:00Z","providers":[{...}]}
 ```
 
-每行一个 JSON 对象：`generatedAt` 加 `providers` 数组；单家失败不影响其他家，失败项保留 `id`/`name` 并在 `error` 里给出原因。
+## Usage
 
-## 凭据配置
+### Menu bar app
 
-源码中不保存任何密钥或令牌，全部在运行时从本机文件读取（`Sources/Credentials.swift`）：
+Launch `AIQuota.app`; it stays in the menu bar. Click the label to open the panel: one row per provider with its remaining windows, reset countdown, balance text and any error message. Close the panel to return to the menu bar.
 
-- **OpenCode Go**：`~/.minimax/config.yaml` 的 `custom_provider.opencode-go.options.apiKey`
-- **Kimi**：Kimi Code 桌面端凭证 `~/.kimi-code/credentials/kimi-code.json`；或 `~/.minimax/config.yaml` 中 `custom_provider.<provider-slug>.options.apiKeys` 列表（可选 `~/.minimax/aiQuota/kimi.json` 指定 `apiKeyId` 与账号标签）
-- **MiniMax**：`~/.minimax/auth/prod/cn/mcode-public/auth.json` 里的 `accessToken`
-- **DeepSeek**：`~/.dsh/.credentials.yaml` 里 `deepseek-account-platform/default` 的 `token`
-- **OpenDesign**：`~/.minimax/aiQuota/opendesign.json`
-- **GLM 本地用量**：`~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage` 表
+### CLI
 
-这些路径是作者本机工具链的约定。若要接入你自己的账号，把对应的配置文件（或用你本机的工具链凭证）放到相同位置即可；也可以直接修改 `Credentials.swift` 里的读取路径。Kimi 的 provider slug 会自动从 `~/.minimax/config.yaml` 的 `custom_provider` 里找名字含 Kimi 的那个块；也可用环境变量 `AIQUOTA_KIMI_PROVIDER` 显式指定。
-
-没有某个 provider 的凭据时，对应项显示为缺失或失败，不影响其他 provider。
-
-## 目录结构
-
-```
-Sources/            菜单栏 App（SwiftUI）
-  App.swift         入口：MenuBarExtra
-  MenuBarLabel.swift 菜单栏文字与图标
-  PanelView.swift   面板界面
-  QuotaStore.swift  状态与 15 分钟定时刷新
-  Providers.swift   各 provider 的取数逻辑
-  Credentials.swift 凭据读取（只读文件，不含密钥）
-  Models.swift      数据模型
-  Formatters.swift  数字/时间格式化
-SourcesCLI/         独立命令行入口（aiquota-cli）
-Info.plist          App 元数据（LSUIElement，无 Dock 图标）
-build.sh            编译与打包脚本
+```bash
+aiquota-cli
 ```
 
-## 说明与限制
+Prints one JSON line:
 
-- 各家接口均为非正式公开接口，字段或路径可能随官方调整而变化；取数失败时界面会给出错误文案。
-- MiniMax 积分/余额、DeepSeek 余额是金额或积分，不是百分比。
-- 每 15 分钟自动刷新一次；应用启动后立即拉取一次。
-- 本项目与各 provider 无关联。
+| Field | Meaning |
+|---|---|
+| `generatedAt` | ISO 8601 UTC timestamp of the snapshot |
+| `providers[]` | One entry per displayed provider, in a fixed order |
+| `providers[].id` / `name` | Provider identifier and display name |
+| `providers[].remaining` | Remaining percentage (or `null` when unavailable) |
+| `providers[].amountText` | Balance amount text for amount-based providers |
+| `providers[].subtitle` / `detailLines` | Human-readable summary lines |
+| `providers[].error` | Failure reason, `null` if the fetch succeeded |
+| `providers[].windows[]` | `id`, `label`, `remaining`, `resetsAt`, `resetText`, `displayText` |
 
-## 许可
+A failing provider keeps its `id`/`name` and reports the reason in `error`; the others are unaffected.
 
-MIT
+## Configuration
+
+AIQuota has no config file of its own. It reads credentials at runtime from local files (see `Sources/Credentials.swift`); paths are relative to your home directory:
+
+- **OpenCode Go** — `~/.minimax/config.yaml`: `custom_provider.opencode-go.options.apiKey`
+- **Kimi** — Kimi Code desktop credentials `~/.kimi-code/credentials/kimi-code.json`; or the `custom_provider.<slug>.options.apiKeys` list in `~/.minimax/config.yaml`, with an optional `~/.minimax/aiQuota/kimi.json` (`apiKeyId`, `labels`) to pick a key and show account names
+- **MiniMax** — `~/.minimax/auth/prod/cn/mcode-public/auth.json`: `records.*.accessToken`
+- **DeepSeek** — `~/.dsh/.credentials.yaml`: the `token` under `deepseek-account-platform/default`
+- **OpenDesign** (not displayed) — `~/.minimax/aiQuota/opendesign.json`
+- **GLM local usage** — `~/.minimax/v2/sqlite/runtime-state.sqlite`, table `local_runtime_token_usage`
+
+Environment variables:
+
+- `AIQUOTA_KIMI_PROVIDER` — Kimi provider block name in `config.yaml`. If unset, the app scans `custom_provider` for the first block whose `name` mentions Kimi, falling back to `provider-kimi`.
+- `AIQUOTA_SDK` — SDK path used by `build.sh`.
+
+These paths follow one particular local toolchain layout; to use your own accounts, place the credential files at the same locations or edit the paths in `Credentials.swift`. A missing credential only affects that provider.
+
+## How it works
+
+- `QuotaStore` holds the snapshots and schedules a refresh on launch, every 15 minutes, and when the panel opens.
+- `Providers` fetches each provider concurrently and converts the responses into a common `Snapshot` / `QuotaWindow` model.
+- `MenuBarLabel` renders the menu bar title from the lowest remaining quota; `PanelView` renders the detail panel.
+- `Credentials` only reads files — it never writes or stores secrets.
+- `SourcesCLI/main.swift` is a separate entry point that reuses the same models, credentials and providers and serialises the result as one JSON line.
+
+## Project layout
+
+```text
+Sources/              Menu bar app (SwiftUI)
+  App.swift           Entry point: MenuBarExtra
+  MenuBarLabel.swift  Menu bar title and icon
+  PanelView.swift     Panel UI
+  QuotaStore.swift    State + 15-minute refresh timer
+  Providers.swift     Per-provider fetch logic
+  Credentials.swift   Credential file readers (no secrets in source)
+  Models.swift        Data model
+  Formatters.swift    Number / time formatting
+SourcesCLI/           Standalone CLI entry point (aiquota-cli)
+Info.plist            App metadata (LSUIElement, no Dock icon)
+build.sh              Build and packaging script
+```
+
+## FAQ
+
+**Do I need Xcode?** No. Command Line Tools are enough; `build.sh` calls `swiftc` directly and assembles the `.app` bundle by hand.
+**Why is a provider showing an error?** Its credential file is missing, expired or the provider changed its private endpoint. The error text is shown in the panel and in the CLI's `error` field; other providers keep working.
+**Why is a number an amount instead of a percentage?** MiniMax credits and the DeepSeek balance are monetary/credit amounts, not quota windows, so they are displayed as text.
+**Is my data sent anywhere?** Only to the providers' own endpoints using your own credentials. There is no analytics, server or telemetry.
+**Why is OpenDesign missing?** It is no longer displayed; only OpenCode Go, Kimi, MiniMax and DeepSeek are shown.
+
+## Roadmap
+
+Ideas, not commitments:
+
+- [ ] User-editable credential paths and a settings window
+- [ ] Optional notifications when a window drops below a threshold
+- [ ] Pluggable provider definitions
+- [ ] Homebrew cask packaging
+
+## Contributing
+
+Issues and pull requests are welcome. Keep changes small and verifiable: run `bash build.sh` and `~/.minimax/aiQuota/bin/aiquota-cli` before opening a PR, never commit real keys or tokens, and keep the CLI JSON shape backward-compatible. Contributions are licensed under MIT.
+
+## License
+
+[MIT](LICENSE) © 2026 heyMerlin. Not affiliated with any provider; all product names and trademarks belong to their respective owners.
+
+## Acknowledgements
+
+- Apple [SwiftUI](https://developer.apple.com/documentation/swiftui), [AppKit](https://developer.apple.com/documentation/appkit) and [MenuBarExtra](https://developer.apple.com/documentation/swiftui/menubarextra).
+- The providers whose usage endpoints are queried — OpenCode, Kimi, MiniMax, DeepSeek, OpenDesign — for their public APIs.
