@@ -12,8 +12,10 @@ enum Credentials {
         if let text = try? String(contentsOf: file(".minimax/config.yaml"), encoding: .utf8) {
             var inCustom = false
             var customIndent = 0
+            // Indent of the direct children of custom_provider, detected from the
+            // first child key so the scan works for any indentation width.
+            var childIndent: Int?
             var currentSlug: String?
-            var currentIndent = 0
             for rawLine in text.components(separatedBy: .newlines) {
                 let line = rawLine.trimmingCharacters(in: .whitespaces)
                 guard !line.isEmpty, !line.hasPrefix("#") else { continue }
@@ -24,12 +26,10 @@ enum Credentials {
                 }
                 if indent <= customIndent { break }
                 if line.hasSuffix(":") {
-                    if let slug = currentSlug, indent <= currentIndent { _ = slug; currentSlug = nil }
-                    if indent == customIndent + 2 {
-                        currentSlug = String(line.dropLast())
-                        currentIndent = indent
-                    }
-                } else if line.hasPrefix("name:"), let slug = currentSlug, indent > currentIndent {
+                    if childIndent == nil { childIndent = indent }
+                    if indent == childIndent { currentSlug = String(line.dropLast()) }
+                } else if line.hasPrefix("name:"), let slug = currentSlug,
+                          let child = childIndent, indent > child {
                     if line.lowercased().contains("kimi") { return slug }
                 }
             }

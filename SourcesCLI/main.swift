@@ -58,7 +58,7 @@ enum JSONValue {
 struct AIQuotaCLI {
     static func main() async {
         let generatedAt = Date()
-        let results = await fetchAll()
+        let results = await Providers.fetchAllDisplayed()
 
         // 按 ProviderID.displayed 的固定顺序组装，避免 TaskGroup 的返回顺序漂移。
         var providers: [JSONValue] = []
@@ -80,22 +80,6 @@ struct AIQuotaCLI {
 
         // 单行 JSON，末尾带换行。
         FileHandle.standardOutput.write(Data((root.text + "\n").utf8))
-    }
-
-    /// 与 QuotaStore.fetchAll 相同：TaskGroup 并发拉取，单家失败不影响整体。
-    private static func fetchAll() async -> [ProviderID: Result<Snapshot, FetchError>] {
-        await withTaskGroup(of: (ProviderID, Result<Snapshot, FetchError>).self) { group in
-            for id in ProviderID.displayed {
-                group.addTask {
-                    (id, await Providers.fetch(id))
-                }
-            }
-            var results: [ProviderID: Result<Snapshot, FetchError>] = [:]
-            for await (id, result) in group {
-                results[id] = result
-            }
-            return results
-        }
     }
 
     /// 成功快照转 JSON。remaining 缺失时写 null，绝不补 0。

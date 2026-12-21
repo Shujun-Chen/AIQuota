@@ -106,6 +106,23 @@ struct Snapshot: Identifiable, Sendable {
     }
 }
 
+/// Shared colour thresholds for every surface: >=60 充足, 25..<60 中等, <25 告急.
+enum QuotaLevel {
+    case sufficient
+    case moderate
+    case critical
+
+    init(remaining: Double) {
+        if remaining >= 60 {
+            self = .sufficient
+        } else if remaining >= 25 {
+            self = .moderate
+        } else {
+            self = .critical
+        }
+    }
+}
+
 struct QuotaStatus {
     enum Level {
         case sufficient
@@ -116,12 +133,10 @@ struct QuotaStatus {
     let level: Level
 
     init(remaining: Double) {
-        if remaining >= 60 {
-            level = .sufficient
-        } else if remaining >= 25 {
-            level = .moderate
-        } else {
-            level = .critical
+        switch QuotaLevel(remaining: remaining) {
+        case .sufficient: level = .sufficient
+        case .moderate: level = .moderate
+        case .critical: level = .critical
         }
     }
 
@@ -146,11 +161,13 @@ enum QuotaPalette {
     static let yellowHex = "#F5A623"
     static let redHex = "#F73646"
 
-    /// Level thresholds shared by every surface: >=60 充足, 25...60 中等, <25 告急.
+    /// Level thresholds shared by every surface: >=60 充足, 25..<60 中等, <25 告急.
     static func hex(for remaining: Double) -> String {
-        if remaining >= 60 { return greenHex }
-        if remaining >= 25 { return yellowHex }
-        return redHex
+        switch QuotaLevel(remaining: remaining) {
+        case .sufficient: return greenHex
+        case .moderate: return yellowHex
+        case .critical: return redHex
+        }
     }
 }
 

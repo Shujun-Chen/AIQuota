@@ -1,6 +1,23 @@
 import Foundation
 import SQLite3
 
+/// Decodes a JSON value that may arrive either as a number or as a numeric
+/// string (the OpenDesign and DeepSeek endpoints both do this).
+private struct FlexibleNumber: Decodable {
+    let value: Double?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let number = try? container.decode(Double.self) {
+            value = number
+        } else if let text = try? container.decode(String.self) {
+            value = Double(text)
+        } else {
+            value = nil
+        }
+    }
+}
+
 /// All network access, credential lookup and local database aggregation.
 enum Providers {
     // MARK: - Entry point
@@ -21,6 +38,23 @@ enum Providers {
             return .failure(error)
         } catch {
             return .failure(.other(error.localizedDescription))
+        }
+    }
+
+    /// Fetches every displayed provider concurrently. Shared by the menu bar app
+    /// and the standalone CLI so both assemble the same result dictionary.
+    static func fetchAllDisplayed() async -> [ProviderID: Result<Snapshot, FetchError>] {
+        await withTaskGroup(of: (ProviderID, Result<Snapshot, FetchError>).self) { group in
+            for id in ProviderID.displayed {
+                group.addTask {
+                    (id, await Providers.fetch(id))
+                }
+            }
+            var results: [ProviderID: Result<Snapshot, FetchError>] = [:]
+            for await (id, result) in group {
+                results[id] = result
+            }
+            return results
         }
     }
 
@@ -526,21 +560,6 @@ enum Providers {
     private struct OpenDesignCodingPlan: Decodable {
         /// Credits arrive as JSON strings ("50000"); accept numbers too for robustness.
         struct Window: Decodable {
-            struct FlexibleNumber: Decodable {
-                let value: Double?
-
-                init(from decoder: Decoder) throws {
-                    let container = try decoder.singleValueContainer()
-                    if let number = try? container.decode(Double.self) {
-                        value = number
-                    } else if let text = try? container.decode(String.self) {
-                        value = Double(text)
-                    } else {
-                        value = nil
-                    }
-                }
-            }
-
             let durationSeconds: Int?
             let usedCredits: Double?
             let limitCredits: Double?
@@ -656,24 +675,10 @@ enum Providers {
     /// Amounts arrive as decimal strings ("8.4209210200000000").
     private struct DeepSeekSummary: Decodable {
         struct Wallet: Decodable {
-            struct FlexibleAmount: Decodable {
-                let value: Double?
-
-                init(from decoder: Decoder) throws {
-                    let container = try decoder.singleValueContainer()
-                    if let number = try? container.decode(Double.self) {
-                        value = number
-                    } else if let text = try? container.decode(String.self) {
-                        value = Double(text)
-                    } else {
-                        value = nil
-                    }
-                }
-            }
             let currency: String?
             /// Wallets carry "balance"; cost entries carry "amount".
-            let balance: FlexibleAmount?
-            let amount: FlexibleAmount?
+            let balance: FlexibleNumber?
+            let amount: FlexibleNumber?
         }
         struct Data_: Decodable {
             struct BizData: Decodable {
@@ -719,8 +724,14 @@ enum Providers {
             throw FetchError.decode("DeepSeek 钱包数据为空")
         }
 
-        let symbol = currency == "CNY" ? "元" : currency
-        let amount = Formatters.amount(balance, currency: symbol)
+        // "first" on a dictionary is not deterministic when an account holds more
+        // than one currency; prefer CNY, otherwise use the first sorted currency.
+        let chosenCurrency = balanceByCurrency["CNY"] != nil
+            ? "CNY"
+            : balanceByCurrency.keys.sorted().first ?? currency
+        let chosenBalance = balanceByCurrency[chosenCurrency] ?? balance
+        let symbol = chosenCurrency == "CNY" ? "元" : chosenCurrency
+        let amount = Formatters.amount(chosenBalance, currency: symbol)
 
         var details: [String] = []
         if let cost = biz.total_costs?.first, let value = cost.amount?.value ?? cost.balance?.value {

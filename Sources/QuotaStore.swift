@@ -81,7 +81,7 @@ final class QuotaStore: ObservableObject {
         isRefreshing = true
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            let results = await Self.fetchAll()
+            let results = await Providers.fetchAllDisplayed()
             self.apply(results)
             self.lastRefresh = Date()
             self.isRefreshing = false
@@ -116,20 +116,5 @@ final class QuotaStore: ObservableObject {
             }
         }
         snapshots = updated
-    }
-
-    private static func fetchAll() async -> [ProviderID: Result<Snapshot, FetchError>] {
-        await withTaskGroup(of: (ProviderID, Result<Snapshot, FetchError>).self) { group in
-            for id in ProviderID.displayed {
-                group.addTask {
-                    (id, await Providers.fetch(id))
-                }
-            }
-            var results: [ProviderID: Result<Snapshot, FetchError>] = [:]
-            for await (id, result) in group {
-                results[id] = result
-            }
-            return results
-        }
     }
 }
