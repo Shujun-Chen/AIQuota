@@ -4,6 +4,9 @@
 # 构建产物
 .build/
 .artifacts/
+/build/
+/rust/target/
+/app/node_modules/
 AIQuota.app/
 AppIcon.icns
 

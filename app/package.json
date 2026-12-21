@@ -1,0 +1,13 @@
+{
+  "name": "aiquota-panel",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "bun build web/src/main.ts --outfile web/dist/app.js --minify && cp web/src/index.html web/dist/index.html && cp web/src/style.css web/dist/style.css",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}

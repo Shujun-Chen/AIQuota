@@ -1,21 +1,22 @@
 # AIQuota
 
-**一个轻量的 macOS 菜单栏应用，随时查看你的 AI 订阅余量与余额——OpenCode Go、Kimi、MiniMax、DeepSeek，以及本地 GLM 用量；附带可脚本化的 JSON 命令行工具。**
+**一个轻量的 macOS 菜单栏应用，随时查看你的 AI 订阅余量与余额——OpenCode Go、Kimi、MiniMax、DeepSeek，附带可脚本化的 JSON 命令行工具。**
 
 [English](README.md) | 中文
 
 <p align="center">
-  <a href="https://github.com/Shujun-Chen/AIQuota"><img src="https://img.shields.io/badge/Swift-6-orange?style=flat-square&logo=swift" alt="Swift 6"></a>
-  <a href="https://github.com/Shujun-Chen/AIQuota"><img src="https://img.shields.io/badge/platform-macOS%2026%2B-blue?style=flat-square&logo=apple" alt="macOS 26+"></a>
+  <a href="https://github.com/Shujun-Chen/AIQuota"><img src="https://img.shields.io/badge/Rust-1.80%2B-000000?style=flat-square&logo=rust" alt="Rust"></a>
+  <a href="https://github.com/Shujun-Chen/AIQuota"><img src="https://img.shields.io/badge/Go-1.22%2B-00ADD8?style=flat-square&logo=go" alt="Go"></a>
+  <a href="https://github.com/Shujun-Chen/AIQuota"><img src="https://img.shields.io/badge/TypeScript-5.x-3178C6?style=flat-square&logo=typescript" alt="TypeScript"></a>
+  <a href="https://github.com/Shujun-Chen/AIQuota"><img src="https://img.shields.io/badge/platform-macOS%2013%2B-blue?style=flat-square&logo=apple" alt="macOS 13+"></a>
   <a href="https://github.com/Shujun-Chen/AIQuota/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License"></a>
-  <a href="https://github.com/Shujun-Chen/AIQuota"><img src="https://img.shields.io/badge/version-1.0-informational?style=flat-square" alt="版本 1.0"></a>
-  <a href="https://github.com/Shujun-Chen/AIQuota"><img src="https://img.shields.io/github/stars/Shujun-Chen/AIQuota?style=flat-square&logo=github" alt="GitHub stars"></a>
   <a href="https://github.com/Shujun-Chen/AIQuota/commits/main"><img src="https://img.shields.io/github/last-commit/Shujun-Chen/AIQuota?style=flat-square" alt="最后提交"></a>
 </p>
 
 ## 目录
 
 - [为什么需要 AIQuota](#为什么需要-aiquota)
+- [技术架构](#技术架构)
 - [特性](#特性)
 - [支持的 provider](#支持的-provider)
 - [安装](#安装)
@@ -24,6 +25,7 @@
 - [配置](#配置)
 - [工作原理](#工作原理)
 - [项目结构](#项目结构)
+- [构建与测试](#构建与测试)
 - [FAQ](#faq)
 - [Roadmap](#roadmap)
 - [贡献](#贡献)
@@ -32,153 +34,149 @@
 
 ## 为什么需要 AIQuota
 
-AI 编程订阅通常有好几个滚动窗口（5 小时、周、月），有的还有积分/余额。每次都去各家控制台翻一遍很麻烦。AIQuota 常驻菜单栏，一眼看到最低的剩余额度，点开面板就能看每个窗口的余量与重置倒计时。
+AI 编程订阅通常有多个滚动窗口（5 小时、周、月）和积分/余额。每次登录各家控制台查看很麻烦。AIQuota 常驻菜单栏显示最紧的剩余额度，点开面板看每个窗口的余量与重置倒计时。
 
-纯 Swift 实现（SwiftUI + AppKit），**无第三方依赖**，用 `swiftc` 直接编译，不需要 Xcode 工程。
+## 技术架构
+
+| 部分 | 语言 | 职责 |
+|---|---|---|
+| `rust/` | Rust | `aiquota-cli`：读取凭证、请求各家接口、计算窗口、输出单行 JSON。依赖仅 `ureq`、`serde_json`、`chrono`、`base64`、`rusqlite` |
+| `app/` | Go | 菜单栏 App：状态管理、15 分钟刷新定时器、内嵌本地 HTTP 服务（`/api/quota`、`/api/meta`、`/api/refresh`、`/api/quit`）与菜单栏标题 |
+| `app/bridge.m` | Objective-C（cgo） | 最小 macOS 桥接：`NSStatusItem` 与承载 `WKWebView` 的 `NSWindow`，加载本地 Go 服务提供的面板。不含业务逻辑 |
+| `app/web/` | TypeScript | 面板界面（`src/main.ts`，打包到 `dist/app.js`），在 WKWebView 内渲染 |
+
+原来的 SwiftUI/AppKit 应用与 Swift CLI 由上述拆分取代。CLI 的 JSON 形状（单行、两位小数、固定 provider 顺序、逐家 `error`）保持不变。
 
 ## 特性
 
-- 🧭 **常驻菜单栏**：`LSUIElement` 应用，没有 Dock 图标；菜单栏标签直接显示当前最低的剩余额度（一个圆环 + 百分比）。
-- 📊 **按窗口细分**：每个 provider 展示自己的窗口（如 5 小时 / 周 / 月）的剩余百分比与重置倒计时；余额类 provider 显示金额而不是进度条。面板按剩余额度从低到高排序。
-- ⏱ **启动即刷新，打开即刷新**：应用启动后马上拉取一次，之后每 15 分钟自动刷新，打开面板时若距上次超过 60 秒也会刷新。取数失败时保留上一次的数据并标记为旧数据，同时给出错误文案。
-- 🖥 **独立的 JSON CLI**：`aiquota-cli` 输出单行 JSON，包含所有展示中的 provider；单家失败不影响其他家。
-- 🔐 **源码不含密钥**：凭据全部在运行时从本机配置文件读取，源码里没有任何硬编码的 key；除了各家自己的接口不发任何数据。
-- 🧱 **零依赖**：只用系统框架（SwiftUI、AppKit、Foundation、SQLite3），Command Line Tools 就能编。
+- 🧭 **常驻菜单栏** — `LSUIElement` 无 Dock 图标；菜单栏标题显示最低剩余额度并按档位着色（≥60 绿、25–60 黄、<25 红）；首次刷新中显示 `…`，无数据时显示 `!`。
+- 📊 **逐窗口明细** — 每张 provider 卡片列出各窗口（5 小时 / 周 / 月 …）的剩余百分比、彩色进度条与重置倒计时；余额类 provider 显示金额而不是进度条。
+- ⏱ **启动即刷新、打开即刷新** — 启动时立即刷新，之后每 15 分钟一次，打开面板时也立即刷新。
+- 🖥 **独立 JSON CLI** — `aiquota-cli` 输出单行 JSON，包含所有展示中的 provider；某一家失败不会影响其他家。
+- 🔐 **源码不含密钥** — 凭证在运行时从本地配置/凭证文件读取；仓库里没有硬编码密钥，也不会向各家接口以外发送任何数据。
+- 📴 **仅本地** — 菜单栏 App 的本地服务只监听 `127.0.0.1` 的随机端口，无统计、无遥测。
 
 ## 支持的 provider
 
-- **OpenCode Go**：用 Bearer API key 读取用量接口，展示 5 小时 / 周 / 月三个窗口的剩余百分比。
-- **Kimi**：使用 Kimi Code 桌面端登录态（OAuth）或本地配置的 API key，展示各窗口剩余百分比和账号显示名。
-- **MiniMax**：Coding Plan 订阅用量接口 + 积分余额接口，展示订阅窗口和积分余额。
-- **DeepSeek**：账户余额接口，展示余额金额（不画进度条）。
-- **GLM（仅本地用量）**：没有官方剩余额度接口，因此展示从本机 SQLite 聚合的近 7 天 token 用量与最近调用时间，并明确标注为本地用量，不伪装成官方余量。
+- **OpenCode Go** — 用 Bearer API key 读取用量接口；显示 5 小时、周、月窗口的剩余百分比。
+- **Kimi** — 优先使用 Kimi Code 桌面端登录态（OAuth），回退到本地配置的 API key；显示各窗口剩余百分比与账号显示名。
+- **MiniMax** — Coding Plan 订阅用量与积分余额接口；显示订阅窗口与积分余额。
+- **DeepSeek** — 账户余额接口；显示余额金额（不画进度条）。
+- **GLM（仅本地用量）** — 没有官方剩余额度接口，统计本地 SQLite 数据库近 7 天 token 用量与最近调用时间；不在展示列表中。
+- **OpenDesign** — 已不再展示（凭证过期），解析代码保留在源码中。
 
-面板与菜单栏汇总包含 OpenCode Go、Kimi、MiniMax、DeepSeek 四家。GLM 没有官方剩余额度接口，因此不进面板，源码里只保留本地用量估算；OpenDesign 已不再展示（凭据早已过期）。
+面板与菜单栏汇总包含 OpenCode Go、Kimi、MiniMax、DeepSeek。
 
 ## 安装
 
-要求：macOS 26 及以上（arm64），Xcode Command Line Tools（`swiftc` 6.4+）。
+运行要求：macOS 13 或更高（arm64）、Rust 工具链（`cargo`）、Go 1.22+、Bun（打包面板）以及 Xcode Command Line Tools（编译 cgo Objective-C 桥接）。
 
 ```bash
 git clone https://github.com/Shujun-Chen/AIQuota.git
 cd AIQuota
-bash build.sh
+bash build.sh          # 等价于 make build + make install
+open build/AIQuota.app
 ```
 
-脚本会用 `swiftc` 编译并打包 `AIQuota.app`（ad-hoc 签名），同时编译命令行工具并复制到 `~/.minimax/aiQuota/bin/aiquota-cli`。
-
-可选：用环境变量 `AIQUOTA_SDK` 指定 SDK 路径（默认 `/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk`）。
+`build.sh` 会编译 Rust CLI、打包 TypeScript 面板、构建 `build/AIQuota.app`（adhoc 签名，CLI 与 App 主程序一起放进包内），并把 `aiquota-cli` 复制到 `~/.minimax/aiQuota/bin/aiquota-cli`。
 
 ## 快速开始
 
 ```bash
 bash build.sh
-open AIQuota.app
+open build/AIQuota.app
 ```
 
-命令行输出（每行一个 JSON 对象）：
-
-```bash
-~/.minimax/aiQuota/bin/aiquota-cli
-# {"generatedAt":"2026-12-05T02:40:00Z","providers":[{...}]}
-```
+CLI 输出示例（单行）见英文 README。
 
 ## 用法
 
 ### 菜单栏应用
 
-启动 `AIQuota.app` 后常驻菜单栏。点击标签打开面板：每个 provider 一行，显示剩余窗口、重置倒计时、余额文本以及错误信息。关闭面板即回到菜单栏。
+点击菜单栏百分比打开面板。面板打开即刷新，显示各家剩余额度、窗口、重置倒计时、明细与错误；**退出** 按钮结束应用。
 
 ### 命令行
 
 ```bash
-aiquota-cli
+aiquota-cli           # stdout 输出单行 JSON
 ```
 
-输出一行 JSON：
-
-| 字段 | 含义 |
-|---|---|
-| `generatedAt` | 快照的 ISO 8601 UTC 时间 |
-| `providers[]` | 每个展示中的 provider 一项，顺序固定 |
-| `providers[].id` / `name` | provider 标识与显示名 |
-| `providers[].remaining` | 剩余百分比（取不到时为 `null`） |
-| `providers[].amountText` | 余额类 provider 的金额文本 |
-| `providers[].subtitle` / `detailLines` | 人类可读的摘要行 |
-| `providers[].error` | 失败原因，成功时为 `null` |
-| `providers[].windows[]` | `id`、`label`、`remaining`、`resetsAt`、`resetText`、`displayText` |
-
-某一家失败时仍保留其 `id`/`name`，并在 `error` 中给出原因；其他家不受影响。
+顶层键：`generatedAt`（ISO-8601 UTC）与 `providers`（固定顺序：opencode、kimi、minimax、deepseek）。每家：`id`、`name`、`remaining`（最低窗口百分比或 null）、`amountText`（余额类）、`subtitle`、`detailLines`、`error`、`windows`（`id`、`label`、`remaining`、`resetsAt`、`resetText`、`displayText`）。数字统一两位小数。
 
 ## 配置
 
-AIQuota 没有自己的配置文件。它在运行时从本机文件读取凭据（见 `Sources/Credentials.swift`），路径相对于用户主目录：
+全部凭证在运行时读取，仓库里不保存任何密钥：
 
-- **OpenCode Go**：`~/.minimax/config.yaml` 的 `custom_provider.opencode-go.options.apiKey`
-- **Kimi**：Kimi Code 桌面端凭证 `~/.kimi-code/credentials/kimi-code.json`；或 `~/.minimax/config.yaml` 中的 `custom_provider.<slug>.options.apiKeys` 列表，可用 `~/.minimax/aiQuota/kimi.json`（`apiKeyId`、`labels`）选择 key 和显示账号名
-- **MiniMax**：`~/.minimax/auth/prod/cn/mcode-public/auth.json` 的 `records.*.accessToken`
-- **DeepSeek**：`~/.dsh/.credentials.yaml` 中 `deepseek-account-platform/default` 下的 `token`
-- **OpenDesign**（不再展示）：`~/.minimax/aiQuota/opendesign.json`
-- **GLM 本地用量**：`~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage` 表
+| 文件 | 用途 |
+|---|---|
+| `~/.minimax/config.yaml` | OpenCode API key（`custom_provider.<provider>.options.apiKey`）、Kimi provider slug 与 API keys |
+| `~/.minimax/auth/prod/cn/mcode-public/auth.json` | MiniMax MCode access token |
+| `~/.kimi-code/credentials/kimi-code.json` | Kimi Code 桌面端 OAuth 凭证（快过期时用 refresh token 换新） |
+| `~/.minimax/aiQuota/kimi.json` | 可选的 Kimi key 指定与账号标签 |
+| `~/.dsh/.credentials.yaml` | DeepSeek 平台授权 token |
+| `~/.minimax/v2/sqlite/runtime-state.sqlite` | GLM 本地用量估算（不展示） |
 
-环境变量：
-
-- `AIQUOTA_KIMI_PROVIDER`：指定 `config.yaml` 中 Kimi 的 provider 块名。未设置时会在 `custom_provider` 里自动找 `name` 含 Kimi 的第一个块，找不到则回退 `provider-kimi`。
-- `AIQUOTA_SDK`：`build.sh` 使用的 SDK 路径。
-
-这些路径对应某一套本地工具链布局；要接入你自己的账号，把对应凭据文件放到相同位置，或修改 `Credentials.swift` 里的读取路径即可。缺少某个 provider 的凭据只会影响该家。
+环境变量：`AIQUOTA_KIMI_PROVIDER`（覆盖 Kimi provider slug）、`AIQUOTA_CLI`（Go App 使用的 `aiquota-cli` 路径）。
 
 ## 工作原理
 
-- `QuotaStore` 持有各家的快照，负责启动时刷新、每 15 分钟定时刷新，以及打开面板时按需刷新。
-- `Providers` 并发的拉取各 provider，并把响应转换成统一的 `Snapshot` / `QuotaWindow` 模型。
-- `MenuBarLabel` 按最低剩余额度渲染菜单栏标题；`PanelView` 渲染详情面板（按剩余额度从低到高排列）。
-- `Credentials` 只读文件，从不写入或保存密钥。
-- `SourcesCLI/main.swift` 是独立入口，复用同一套模型、凭据和 providers，把结果序列化为一行 JSON。
+- 启动时 Go App 在回环地址随机端口启动 HTTP 服务，触发一次刷新并启动 15 分钟定时器。
+- 刷新时调用 `aiquota-cli`（Rust），并发拉取四家展示中的 provider，输出单行 JSON，Go 缓存结果。
+- 点击菜单栏图标打开 `WKWebView` 面板（`http://127.0.0.1:<port>/`）；面板调用 `/api/refresh` 并轮询 `/api/meta`，刷新完成后渲染 `/api/quota`。
+- 菜单栏标题由缓存的 JSON 最低值算出，Objective-C 桥接每 5 秒调用两个 Go 导出函数取标题文本与十六进制颜色并重绘。
 
 ## 项目结构
 
 ```text
-Sources/              菜单栏 App（SwiftUI）
-  App.swift           入口：MenuBarExtra
-  MenuBarLabel.swift  菜单栏文字与图标
-  PanelView.swift     面板界面
-  QuotaStore.swift    状态与 15 分钟刷新定时器
-  Providers.swift     各 provider 的取数逻辑
-  Credentials.swift   凭据读取（源码不含密钥）
-  Models.swift        数据模型
-  Formatters.swift    数字 / 时间格式化
-SourcesCLI/           独立命令行入口（aiquota-cli）
+rust/                 aiquota-cli（Rust 核心）
+  src/main.rs         CLI 入口与 JSON 组装
+  src/providers/      opencode、kimi、minimax、deepseek、opendesign、local_usage
+  src/credentials.rs  运行时凭证读取
+  src/formatters.rs   数字 / 时间格式化
+  src/http.rs         HTTP 工具（超时、双 UA、403 重试）
+app/                  Go 菜单栏 App
+  main.go             状态、刷新、HTTP 服务、导出给菜单栏的函数
+  bridge.m / bridge.h Objective-C 桥接（NSStatusItem + WKWebView）
+  web/src/main.ts     TypeScript 面板
+  web/dist/           打包后的面板（内嵌进 Go 二进制）
 Info.plist            App 元数据（LSUIElement，无 Dock 图标）
-build.sh              编译与打包脚本
+Makefile / build.sh   构建与打包
 ```
+
+## 构建与测试
+
+```bash
+make build             # Rust CLI + 面板包 + build/AIQuota.app
+make test              # cargo test：21 个单测（格式化、凭证、provider 解析、JSON 输出）
+make typecheck         # tsc --noEmit 检查 TypeScript 面板
+```
+
+验证说明：Rust 测试覆盖输出契约（两位小数、固定 provider 顺序、失败 provider 保留 id/name 并带 error）与各 provider 窗口组装规则（Kimi usages 与旧 limits、MiniMax 状态 3 跳过、OpenCode 截断、DeepSeek 钱包求和）。CLI 已对真实接口运行；Go App 用 `-serve-only` 验证过 `/api/quota`、`/api/meta` 与面板资源，并以正常菜单栏 App 方式启动验证。
 
 ## FAQ
 
-**需要安装 Xcode 吗？** 不需要。Command Line Tools 就够，`build.sh` 直接调用 `swiftc` 并手工组装 `.app`。
-**为什么某一家显示错误？** 它的凭据文件缺失、过期，或该家调整了非公开接口。面板和 CLI 的 `error` 字段会给出原因，其他 provider 照常工作。
-**为什么显示的是金额而不是百分比？** MiniMax 积分和 DeepSeek 余额是金额/积分，不是额度窗口，所以用文本展示。
-**我的数据会被发到别处吗？** 只会用你自己的凭据发给各家自己的接口；没有统计、服务器或遥测。
-**为什么没有 OpenDesign？** 它已不再展示；面板只包含 OpenCode Go、Kimi、MiniMax 和 DeepSeek。
+**需要 Xcode 吗？** 不需要，Command Line Tools 即可：`cargo`、`go`、`bun` 负责构建，cgo 编译少量 Objective-C 桥接代码。
+**为什么某家显示错误？** 凭证文件缺失、过期或对方修改了私有接口。错误文案会显示在面板与 CLI 的 `error` 字段，其他家不受影响。
+**为什么数字是金额而不是百分比？** MiniMax 积分与 DeepSeek 余额是金额/积分数，不是额度窗口，所以按文本显示。
+**数据会被发到哪里？** 只会用你自己的凭证请求各家自己的接口。没有统计、服务器或遥测。
+**OpenDesign 怎么没了？** 已不再展示，仅保留 OpenCode Go、Kimi、MiniMax、DeepSeek。
 
 ## Roadmap
 
-以下只是想法，不是承诺：
-
-- [ ] 可编辑的凭据路径与设置窗口
-- [ ] 某窗口低于阈值时的可选通知
+- [ ] 可自定义凭证路径与设置窗口
+- [ ] 窗口低于阈值时的可选通知
 - [ ] 可插拔的 provider 定义
 - [ ] Homebrew cask 打包
 
 ## 贡献
 
-欢迎提 Issue 和 PR。请保持改动小而可验证：提交前跑 `bash build.sh` 和 `~/.minimax/aiQuota/bin/aiquota-cli`，不要提交真实的 key 或 token，并保持 CLI 的 JSON 结构向后兼容。贡献按 MIT 许可授权。
+欢迎 Issue 与 PR。保持改动小且可验证：PR 前运行 `make test` 与 `make typecheck`，不要提交真实密钥或 token，保持 CLI JSON 形状向后兼容。贡献按 MIT 许可。
 
 ## 许可
 
-[MIT](LICENSE) © 2026 heyMerlin。与各 provider 无关联；所有产品名与商标归各自持有人所有。
+[MIT](LICENSE) © 2026 heyMerlin。与任何 provider 无关联；产品名称与商标归各自所有者。
 
 ## 致谢
 
-- Apple [SwiftUI](https://developer.apple.com/documentation/swiftui)、[AppKit](https://developer.apple.com/documentation/appkit) 与 [MenuBarExtra](https://developer.apple.com/documentation/swiftui/menubarextra)。
-- 被查询用量接口的各家服务——OpenCode、Kimi、MiniMax、DeepSeek、OpenDesign。
+- 苹果 [AppKit](https://developer.apple.com/documentation/appkit) / [WebKit](https://developer.apple.com/documentation/webkit)：菜单栏项与 WKWebView 面板。
+- 被查询用量接口的各家服务：OpenCode、Kimi、MiniMax、DeepSeek、OpenDesign。
