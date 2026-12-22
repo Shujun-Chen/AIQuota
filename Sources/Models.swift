@@ -5,8 +5,6 @@ enum ProviderID: String, CaseIterable, Identifiable, Sendable {
     case opencode
     case kimi
     case minimax
-    case glm
-    case opendesign
     case deepseek
 
     var id: String { rawValue }
@@ -16,8 +14,6 @@ enum ProviderID: String, CaseIterable, Identifiable, Sendable {
         case .opencode: return "OpenCode Go"
         case .kimi: return "Kimi"
         case .minimax: return "MiniMax"
-        case .glm: return "GLM"
-        case .opendesign: return "OpenDesign"
         case .deepseek: return "DeepSeek"
         }
     }
@@ -27,28 +23,13 @@ enum ProviderID: String, CaseIterable, Identifiable, Sendable {
         case .opencode: return "terminal"
         case .kimi: return "moon.stars"
         case .minimax: return "square.stack.3d.up"
-        case .glm: return "sparkles"
-        case .opendesign: return "paintbrush.pointed"
-        case .deepseek: return "arrow.down.right.circle"
+        case .deepseek: return "wave.3.right"
         }
     }
 
-    /// Only GLM is still estimated from the local usage database; every displayed
-    /// provider reads real windows from its own API.
-    var isLocalUsage: Bool {
-        self == .glm
-    }
-
     /// Providers surfaced in the panel and counted in the menu bar summary.
-    /// GLM is excluded because it has no official remaining-quota API (only local
-    /// usage estimates); OpenDesign is stopped, its credentials have expired;
     /// DeepSeek stays as a balance-only provider (an amount, never a bar).
     static let displayed: [ProviderID] = [.opencode, .kimi, .minimax, .deepseek]
-}
-
-enum SnapshotKind: Sendable {
-    case remote
-    case local
 }
 
 struct QuotaWindow: Identifiable, Sendable, Equatable {
@@ -62,25 +43,13 @@ struct QuotaWindow: Identifiable, Sendable, Equatable {
     var displayText: String?
 }
 
-struct LocalUsageStats: Sendable, Equatable {
-    var calls: Int
-    var inputTokens: Int
-    var outputTokens: Int
-    var cacheReadTokens: Int
-    var lastCall: Date?
-
-    var totalTokens: Int { inputTokens + outputTokens + cacheReadTokens }
-}
-
-struct Snapshot: Identifiable, Sendable {
+struct Snapshot: Identifiable, Sendable, Equatable {
     var id: ProviderID
-    var kind: SnapshotKind
     /// Lowest remaining percentage across quota windows for remote providers.
     var remaining: Double?
     var windows: [QuotaWindow]
     var subtitle: String
     var detailLines: [String]
-    var local: LocalUsageStats?
     var error: String?
     /// True when the last refresh failed but last known values are retained.
     var isStale: Bool
@@ -89,15 +58,37 @@ struct Snapshot: Identifiable, Sendable {
     /// number, never as a percentage or a bar.
     var amountText: String?
 
+    /// Fields rendered in the panel. Ignores `updatedAt` so an unchanged refresh
+    /// does not invalidate SwiftUI views.
+    var displayValue: DisplayValue {
+        DisplayValue(
+            remaining: remaining,
+            windows: windows,
+            subtitle: subtitle,
+            detailLines: detailLines,
+            error: error,
+            isStale: isStale,
+            amountText: amountText
+        )
+    }
+
+    struct DisplayValue: Equatable {
+        let remaining: Double?
+        let windows: [QuotaWindow]
+        let subtitle: String
+        let detailLines: [String]
+        let error: String?
+        let isStale: Bool
+        let amountText: String?
+    }
+
     static func placeholder(_ id: ProviderID) -> Snapshot {
         Snapshot(
             id: id,
-            kind: id.isLocalUsage ? .local : .remote,
             remaining: nil,
             windows: [],
-            subtitle: id.isLocalUsage ? "本地实测 · 非官方额度" : "正在读取…",
+            subtitle: "正在读取…",
             detailLines: [],
-            local: nil,
             error: nil,
             isStale: false,
             updatedAt: nil,

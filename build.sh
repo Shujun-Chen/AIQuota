@@ -27,6 +27,7 @@ mkdir -p "$BUILD" "$APP/Contents/MacOS" "$APP/Contents/Resources"
 echo "==> Compiling Swift sources"
 swiftc \
     -O \
+    -whole-module-optimization \
     -swift-version 6 \
     -sdk "$SDK" \
     -target "$TARGET" \
@@ -54,16 +55,17 @@ echo "==> Compiling CLI"
 # 独立 CLI：只编译取数所需的核心文件，不含 App.swift（其 @main 会和 CLI 的 @main 冲突）。
 swiftc \
     -O \
+    -whole-module-optimization \
     -swift-version 6 \
     -sdk "$SDK" \
     -target "$TARGET" \
     -parse-as-library \
+    -Xlinker -dead_strip \
     "$ROOT"/Sources/Models.swift \
     "$ROOT"/Sources/Credentials.swift \
     "$ROOT"/Sources/Formatters.swift \
     "$ROOT"/Sources/Providers.swift \
     "$ROOT"/SourcesCLI/main.swift \
-    -lsqlite3 \
     -o "$BUILD/aiquota-cli"
 
 CLI_DIR="$HOME/.minimax/aiQuota/bin"

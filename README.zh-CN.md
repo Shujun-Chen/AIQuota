@@ -1,6 +1,6 @@
 # AIQuota
 
-**一个轻量的 macOS 菜单栏应用，随时查看你的 AI 订阅余量与余额——OpenCode Go、Kimi、MiniMax、DeepSeek，以及本地 GLM 用量；附带可脚本化的 JSON 命令行工具。**
+**一个轻量的 macOS 菜单栏应用，随时查看你的 AI 订阅余量与余额——OpenCode Go、Kimi、MiniMax、DeepSeek；附带可脚本化的 JSON 命令行工具。**
 
 [English](README.md) | 中文
 
@@ -43,7 +43,7 @@ AI 编程订阅通常有好几个滚动窗口（5 小时、周、月），有的
 - ⏱ **启动即刷新，打开即刷新**：应用启动后马上拉取一次，之后每 15 分钟自动刷新，打开面板时若距上次超过 60 秒也会刷新。取数失败时保留上一次的数据并标记为旧数据，同时给出错误文案。
 - 🖥 **独立的 JSON CLI**：`aiquota-cli` 输出单行 JSON，包含所有展示中的 provider；单家失败不影响其他家。
 - 🔐 **源码不含密钥**：凭据全部在运行时从本机配置文件读取，源码里没有任何硬编码的 key；除了各家自己的接口不发任何数据。
-- 🧱 **零依赖**：只用系统框架（SwiftUI、AppKit、Foundation、SQLite3），Command Line Tools 就能编。
+- 🧱 **零依赖**：只用系统框架（SwiftUI、AppKit、Foundation），Command Line Tools 就能编。
 
 ## 支持的 provider
 
@@ -51,9 +51,8 @@ AI 编程订阅通常有好几个滚动窗口（5 小时、周、月），有的
 - **Kimi**：使用 Kimi Code 桌面端登录态（OAuth）或本地配置的 API key，展示各窗口剩余百分比和账号显示名。
 - **MiniMax**：Coding Plan 订阅用量接口 + 积分余额接口，展示订阅窗口和积分余额。
 - **DeepSeek**：账户余额接口，展示余额金额（不画进度条）。
-- **GLM（仅本地用量）**：没有官方剩余额度接口，因此展示从本机 SQLite 聚合的近 7 天 token 用量与最近调用时间，并明确标注为本地用量，不伪装成官方余量。
 
-面板与菜单栏汇总包含 OpenCode Go、Kimi、MiniMax、DeepSeek 四家。GLM 没有官方剩余额度接口，因此不进面板，源码里只保留本地用量估算；OpenDesign 已不再展示（凭据早已过期）。
+面板与菜单栏汇总包含 OpenCode Go、Kimi、MiniMax、DeepSeek 四家。
 
 ## 安装
 
@@ -118,8 +117,6 @@ AIQuota 没有自己的配置文件。它在运行时从本机文件读取凭据
 - **Kimi**：Kimi Code 桌面端凭证 `~/.kimi-code/credentials/kimi-code.json`；或 `~/.minimax/config.yaml` 中的 `custom_provider.<slug>.options.apiKeys` 列表，可用 `~/.minimax/aiQuota/kimi.json`（`apiKeyId`、`labels`）选择 key 和显示账号名
 - **MiniMax**：`~/.minimax/auth/prod/cn/mcode-public/auth.json` 的 `records.*.accessToken`
 - **DeepSeek**：`~/.dsh/.credentials.yaml` 中 `deepseek-account-platform/default` 下的 `token`
-- **OpenDesign**（不再展示）：`~/.minimax/aiQuota/opendesign.json`
-- **GLM 本地用量**：`~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage` 表
 
 环境变量：
 
@@ -159,7 +156,6 @@ build.sh              编译与打包脚本
 **为什么某一家显示错误？** 它的凭据文件缺失、过期，或该家调整了非公开接口。面板和 CLI 的 `error` 字段会给出原因，其他 provider 照常工作。
 **为什么显示的是金额而不是百分比？** MiniMax 积分和 DeepSeek 余额是金额/积分，不是额度窗口，所以用文本展示。
 **我的数据会被发到别处吗？** 只会用你自己的凭据发给各家自己的接口；没有统计、服务器或遥测。
-**为什么没有 OpenDesign？** 它已不再展示；面板只包含 OpenCode Go、Kimi、MiniMax 和 DeepSeek。
 
 ## Roadmap
 
@@ -181,4 +177,4 @@ build.sh              编译与打包脚本
 ## 致谢
 
 - Apple [SwiftUI](https://developer.apple.com/documentation/swiftui)、[AppKit](https://developer.apple.com/documentation/appkit) 与 [MenuBarExtra](https://developer.apple.com/documentation/swiftui/menubarextra)。
-- 被查询用量接口的各家服务——OpenCode、Kimi、MiniMax、DeepSeek、OpenDesign。
+- 被查询用量接口的各家服务——OpenCode、Kimi、MiniMax、DeepSeek。

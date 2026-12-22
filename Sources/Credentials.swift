@@ -12,8 +12,8 @@ enum Credentials {
         if let text = try? String(contentsOf: file(".minimax/config.yaml"), encoding: .utf8) {
             var inCustom = false
             var customIndent = 0
+            var childIndent: Int?
             var currentSlug: String?
-            var currentIndent = 0
             for rawLine in text.components(separatedBy: .newlines) {
                 let line = rawLine.trimmingCharacters(in: .whitespaces)
                 guard !line.isEmpty, !line.hasPrefix("#") else { continue }
@@ -24,12 +24,10 @@ enum Credentials {
                 }
                 if indent <= customIndent { break }
                 if line.hasSuffix(":") {
-                    if let slug = currentSlug, indent <= currentIndent { _ = slug; currentSlug = nil }
-                    if indent == customIndent + 2 {
-                        currentSlug = String(line.dropLast())
-                        currentIndent = indent
-                    }
-                } else if line.hasPrefix("name:"), let slug = currentSlug, indent > currentIndent {
+                    if childIndent == nil { childIndent = indent }
+                    if indent == childIndent { currentSlug = String(line.dropLast()) }
+                } else if line.hasPrefix("name:"), let slug = currentSlug,
+                          let child = childIndent, indent > child {
                     if line.lowercased().contains("kimi") { return slug }
                 }
             }
@@ -90,22 +88,6 @@ enum Credentials {
             }
         }
         return nil
-    }
-
-    /// OpenDesign console config: full cookie credential, optional workspace id, auth mode.
-    /// Returns nil when the file is unreadable or the credential is empty; the caller
-    /// turns that into a missing-credential error.
-    static func openDesign() -> (credential: String, workspaceId: String?, mode: String)? {
-        let url = file(".minimax/aiQuota/opendesign.json")
-        guard
-            let data = try? Data(contentsOf: url),
-            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let credential = root["credential"] as? String, !credential.isEmpty
-        else { return nil }
-
-        let workspaceId = (root["workspaceId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let mode = (root["mode"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "cookie"
-        return (credential, workspaceId, mode)
     }
 
     /// One entry of a custom provider's `apiKeys` list.

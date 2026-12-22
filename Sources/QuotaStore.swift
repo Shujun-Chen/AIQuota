@@ -14,16 +14,13 @@ final class QuotaStore: ObservableObject {
 
     init(autoRefresh: Bool = true) {
         if autoRefresh {
-            // Requirement: refresh every 15 minutes while resident.
-            let timer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 15 * 60, repeats: true) { [weak self] _ in
                 Task { @MainActor in await self?.refresh() }
             }
             timer.tolerance = 30
             RunLoop.main.add(timer, forMode: .common)
             self.timer = timer
 
-            // Requirement: fill the menu bar right after launch, without waiting for
-            // the 15-minute timer or for the panel to be opened.
             Task { @MainActor [weak self] in
                 await self?.refreshIfNeeded()
             }
@@ -34,8 +31,6 @@ final class QuotaStore: ObservableObject {
         refreshTask?.cancel()
     }
 
-    // Timer invalidation is handled on the main actor via stopTimer() if ever needed;
-    // the app is resident for its whole lifetime, so the repeating timer dies with the process.
     func stopTimer() {
         timer?.invalidate()
         timer = nil
@@ -53,15 +48,13 @@ final class QuotaStore: ObservableObject {
                 isFailed: false
             )
         }
-        // No quota percentage yet. Never show the "—" placeholder for the whole
-        // launch window: show progress while fetching, and a failure marker once
-        // the first refresh came back empty.
         if isRefreshing || !didFinishFirstRefresh { return .loading }
         return .failed
     }
 
     var headlineText: String {
         if isRefreshing, lastRefresh == nil { return "正在连接各服务…" }
+        if isRefreshing, let lastRefresh { return "正在刷新 · 上次 \(Formatters.clock(lastRefresh))" }
         guard let lastRefresh else { return "尚未刷新" }
         return "更新于 \(Formatters.clock(lastRefresh))"
     }
@@ -81,7 +74,7 @@ final class QuotaStore: ObservableObject {
         isRefreshing = true
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            let results = await Self.fetchAll()
+            let results = await Providers.fetchAllDisplayed()
             self.apply(results)
             self.lastRefresh = Date()
             self.isRefreshing = false
@@ -101,9 +94,14 @@ final class QuotaStore: ObservableObject {
             case .success(let snapshot):
                 var merged = snapshot
                 merged.isStale = false
+                if merged.displayValue == previous.displayValue {
+                    merged.updatedAt = previous.updatedAt
+                }
                 updated[index] = merged
             case .failure(let error):
-                if previous.remaining != nil || previous.local != nil {
+                // Retain last known values (including balance-only providers whose
+                // `remaining` is nil) and flag them as stale.
+                if previous.remaining != nil || !previous.windows.isEmpty || previous.amountText != nil {
                     var stale = previous
                     stale.isStale = true
                     stale.error = error.message
@@ -115,21 +113,8 @@ final class QuotaStore: ObservableObject {
                 }
             }
         }
-        snapshots = updated
-    }
-
-    private static func fetchAll() async -> [ProviderID: Result<Snapshot, FetchError>] {
-        await withTaskGroup(of: (ProviderID, Result<Snapshot, FetchError>).self) { group in
-            for id in ProviderID.displayed {
-                group.addTask {
-                    (id, await Providers.fetch(id))
-                }
-            }
-            var results: [ProviderID: Result<Snapshot, FetchError>] = [:]
-            for await (id, result) in group {
-                results[id] = result
-            }
-            return results
+        if updated != snapshots {
+            snapshots = updated
         }
     }
 }

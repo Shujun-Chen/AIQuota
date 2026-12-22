@@ -1,58 +1,102 @@
 import Foundation
 
+/// Serializes access to a shared Foundation formatter. DateFormatter,
+/// NumberFormatter and ISO8601DateFormatter are expensive to instantiate and
+/// mutate internal state during use, so they are cached behind an NSLock.
+private final class FormatterCache<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private let instance: T
+
+    init(_ instance: T) {
+        self.instance = instance
+    }
+
+    func with<R>(_ body: (T) -> R) -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(instance)
+    }
+}
+
 enum Formatters {
-    static func percent(_ value: Double) -> String {
-        "\(Int(value.rounded()))%"
-    }
+    private static let zhLocale = Locale(identifier: "zh_CN")
 
-    static func compactTokens(_ n: Int) -> String {
-        if n >= 100_000_000 {
-            return String(format: "%.2f 亿", Double(n) / 100_000_000)
-        }
-        if n >= 10_000 {
-            return String(format: "%.1f 万", Double(n) / 10_000)
-        }
-        if n >= 1_000 {
-            return String(format: "%.1f 千", Double(n) / 1_000)
-        }
-        return "\(n)"
-    }
-
-    static func credits(_ value: Double) -> String {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        f.maximumFractionDigits = value >= 1 ? 0 : 2
-        return f.string(from: NSNumber(value: value)) ?? "\(value)"
-    }
-
-    /// Money amount with a currency suffix, e.g. 「8.42 元」.
-    static func amount(_ value: Double, currency: String) -> String {
-        let f = NumberFormatter()
-        f.locale = Locale(identifier: "zh_CN")
+    private static let moneyFormatter = FormatterCache(NumberFormatter().configured { f in
+        f.locale = zhLocale
         f.numberStyle = .decimal
         f.minimumFractionDigits = 2
         f.maximumFractionDigits = 2
-        let text = f.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
+    })
+
+    private static let creditsWholeFormatter = FormatterCache(NumberFormatter().configured { f in
+        f.numberStyle = .decimal
+        f.minimumFractionDigits = 0
+        f.maximumFractionDigits = 0
+    })
+
+    private static let creditsFractionFormatter = FormatterCache(NumberFormatter().configured { f in
+        f.numberStyle = .decimal
+        f.minimumFractionDigits = 0
+        f.maximumFractionDigits = 2
+    })
+
+    private static let clockFormatter = FormatterCache(makeDateFormatter("HH:mm"))
+
+    private static let monthDayFormatter = FormatterCache(makeDateFormatter("M 月 d 日"))
+
+    private static let fullDateFormatter = FormatterCache(makeDateFormatter("yyyy 年 M 月 d 日"))
+
+    private static let isoPlain = FormatterCache(makeISOFormatter([.withInternetDateTime]))
+
+    private static let isoFractional = FormatterCache(
+        makeISOFormatter([.withInternetDateTime, .withFractionalSeconds])
+    )
+
+    private static func makeDateFormatter(_ format: String) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = zhLocale
+        f.dateFormat = format
+        return f
+    }
+
+    private static func makeISOFormatter(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
+        let f = ISO8601DateFormatter()
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.formatOptions = options
+        return f
+    }
+
+    static func percent(_ value: Double) -> String {
+        if value > 0, value < 10 {
+            return String(format: "%.1f%%", value)
+        }
+        return "\(Int(value.rounded()))%"
+    }
+
+    static func credits(_ value: Double) -> String {
+        if value >= 1 {
+            return creditsWholeFormatter.with { $0.string(from: NSNumber(value: value)) ?? "\(value)" }
+        }
+        return creditsFractionFormatter.with { $0.string(from: NSNumber(value: value)) ?? "\(value)" }
+    }
+
+    static func amount(_ value: Double, currency: String) -> String {
+        let text = moneyFormatter.with { f in
+            f.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
+        }
         return "\(text) \(currency)"
     }
 
     static func clock(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "HH:mm"
-        return f.string(from: date)
+        clockFormatter.with { $0.string(from: date) }
     }
 
     static func shortDate(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
         let cal = Calendar.current
         if cal.component(.year, from: date) == cal.component(.year, from: Date()) {
-            f.dateFormat = "M 月 d 日"
-        } else {
-            f.dateFormat = "yyyy 年 M 月 d 日"
+            return monthDayFormatter.with { $0.string(from: date) }
         }
-        return f.string(from: date)
+        return fullDateFormatter.with { $0.string(from: date) }
     }
 
     /// Chinese countdown such as 「明天 08:15 重置」「3 天后重置」.
@@ -78,17 +122,22 @@ enum Formatters {
         return "\(shortDate(date))重置"
     }
 
-    static func lastCall(_ date: Date?) -> String {
-        guard let date else { return "暂无调用" }
-        let cal = Calendar.current
-        let now = Date()
-        if cal.isDate(date, inSameDayAs: now) {
-            return "最近调用 今天 \(clock(date))"
+    static func parseISO(_ string: String?) -> Date? {
+        guard let string, !string.isEmpty else { return nil }
+        if let date = isoFractional.with({ $0.date(from: string) }) {
+            return date
         }
-        if let yesterday = cal.date(byAdding: .day, value: -1, to: now),
-           cal.isDate(date, inSameDayAs: yesterday) {
-            return "最近调用 昨天 \(clock(date))"
-        }
-        return "最近调用 \(shortDate(date)) \(clock(date))"
+        return isoPlain.with { $0.date(from: string) }
+    }
+
+    static func isoString(_ date: Date) -> String {
+        isoPlain.with { $0.string(from: date) }
+    }
+}
+
+extension NumberFormatter {
+    fileprivate func configured(_ body: (NumberFormatter) -> Void) -> NumberFormatter {
+        body(self)
+        return self
     }
 }

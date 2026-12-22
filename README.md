@@ -1,6 +1,6 @@
 # AIQuota
 
-**A tiny macOS menu bar app that keeps an eye on your AI subscription quotas and balances — OpenCode Go, Kimi, MiniMax, DeepSeek, and local GLM usage — with a scriptable JSON CLI included.**
+**A tiny macOS menu bar app that keeps an eye on your AI subscription quotas and balances — OpenCode Go, Kimi, MiniMax, DeepSeek — with a scriptable JSON CLI included.**
 
 macOS 菜单栏里的 AI 订阅额度监控工具：常驻菜单栏显示各家剩余额度/余额，点开面板看每个窗口的余量与重置倒计时；附带输出 JSON 的命令行工具 `aiquota-cli`。
 
@@ -45,7 +45,7 @@ It is written in plain Swift (SwiftUI + AppKit) with **no third-party dependenci
 - ⏱ **Fresh on launch and on open** — refreshes immediately when the app starts, every 15 minutes afterwards, and whenever the panel is opened.
 - 🖥 **Standalone JSON CLI** — `aiquota-cli` prints a single line of JSON with every displayed provider; one provider failing never hides the others.
 - 🔐 **No secrets in source** — credentials are read at runtime from local config/credential files; nothing is hard-coded and nothing is sent anywhere except the providers' own endpoints.
-- 🧱 **Zero dependencies** — only system frameworks (SwiftUI, AppKit, Foundation, SQLite3); builds with Command Line Tools.
+- 🧱 **Zero dependencies** — only system frameworks (SwiftUI, AppKit, Foundation); builds with Command Line Tools.
 
 ## Providers
 
@@ -53,9 +53,8 @@ It is written in plain Swift (SwiftUI + AppKit) with **no third-party dependenci
 - **Kimi** — uses the Kimi Code desktop login (OAuth) or a locally configured API key; shows remaining percentage per window and the account display name.
 - **MiniMax** — Coding Plan subscription usage plus the credits balance endpoint; shows subscription windows and credit balance.
 - **DeepSeek** — account balance endpoint; shows the balance amount (no progress bar).
-- **GLM (local usage only)** — no official remaining-quota API, so it reports token usage aggregated from a local SQLite database for the last 7 days and the last call time. It is labelled as local usage, not official quota.
 
-The panel and the menu bar summary include OpenCode Go, Kimi, MiniMax and DeepSeek. GLM has no official remaining-quota API, so it is not in the panel; it is kept in source only as a local-usage estimate. OpenDesign is no longer displayed (its credentials expired).
+The panel and the menu bar summary include OpenCode Go, Kimi, MiniMax and DeepSeek.
 
 ## Installation
 
@@ -120,8 +119,6 @@ AIQuota has no config file of its own. It reads credentials at runtime from loca
 - **Kimi** — Kimi Code desktop credentials `~/.kimi-code/credentials/kimi-code.json`; or the `custom_provider.<slug>.options.apiKeys` list in `~/.minimax/config.yaml`, with an optional `~/.minimax/aiQuota/kimi.json` (`apiKeyId`, `labels`) to pick a key and show account names
 - **MiniMax** — `~/.minimax/auth/prod/cn/mcode-public/auth.json`: `records.*.accessToken`
 - **DeepSeek** — `~/.dsh/.credentials.yaml`: the `token` under `deepseek-account-platform/default`
-- **OpenDesign** (not displayed) — `~/.minimax/aiQuota/opendesign.json`
-- **GLM local usage** — `~/.minimax/v2/sqlite/runtime-state.sqlite`, table `local_runtime_token_usage`
 
 Environment variables:
 
@@ -161,7 +158,6 @@ build.sh              Build and packaging script
 **Why is a provider showing an error?** Its credential file is missing, expired or the provider changed its private endpoint. The error text is shown in the panel and in the CLI's `error` field; other providers keep working.
 **Why is a number an amount instead of a percentage?** MiniMax credits and the DeepSeek balance are monetary/credit amounts, not quota windows, so they are displayed as text.
 **Is my data sent anywhere?** Only to the providers' own endpoints using your own credentials. There is no analytics, server or telemetry.
-**Why is OpenDesign missing?** It is no longer displayed; only OpenCode Go, Kimi, MiniMax and DeepSeek are shown.
 
 ## Roadmap
 
@@ -183,4 +179,4 @@ Issues and pull requests are welcome. Keep changes small and verifiable: run `ba
 ## Acknowledgements
 
 - Apple [SwiftUI](https://developer.apple.com/documentation/swiftui), [AppKit](https://developer.apple.com/documentation/appkit) and [MenuBarExtra](https://developer.apple.com/documentation/swiftui/menubarextra).
-- The providers whose usage endpoints are queried — OpenCode, Kimi, MiniMax, DeepSeek, OpenDesign — for their public APIs.
+- The providers whose usage endpoints are queried — OpenCode, Kimi, MiniMax, DeepSeek — for their public APIs.

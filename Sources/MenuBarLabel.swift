@@ -10,12 +10,10 @@ struct MenuBarLabel: View {
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .monospacedDigit()
             GaugeRing(fraction: summary.fraction, color: summary.color, isLoading: summary.isLoading)
-                .frame(width: 13, height: 13)
+                .frame(width: 12.5, height: 12.5)
         }
         .padding(.horizontal, 2)
         .accessibilityLabel(accessibilityText(for: summary))
-        // First-frame refresh trigger: the menu bar label renders at launch, so this
-        // fills the menu bar without waiting for the panel to be opened.
         .task {
             await store.refreshIfNeeded()
         }
@@ -28,29 +26,24 @@ struct MenuBarLabel: View {
     }
 }
 
-/// Small circular gauge used in the menu bar label.
+/// Small circular gauge used in the menu bar label. Plain vector shapes without
+/// `.drawingGroup()`, so SwiftUI never allocates an offscreen Metal surface for it.
 struct GaugeRing: View {
     var fraction: Double
     var color: Color
     var isLoading: Bool = false
 
     var body: some View {
-        Canvas { context, size in
-            let lineWidth = max(1.5, size.width / 7)
-            let rect = CGRect(origin: .zero, size: size).insetBy(dx: lineWidth, dy: lineWidth)
-            let track = Path(ellipseIn: rect)
-
-            // Base ring: dimmed foreground, adapts to menu bar light/dark. While loading
-            // this hollow ring is the only mark, signalling progress instead of "—".
-            let trackOpacity = isLoading ? 0.55 : 0.35
-            context.stroke(track, with: .color(.secondary.opacity(trackOpacity)), lineWidth: lineWidth)
-
-            guard !isLoading else { return }
-
-            let value = Path(ellipseIn: rect)
-                .trimmedPath(from: 0, to: max(0.02, min(fraction, 1)))
-            context.stroke(value, with: .color(color), lineWidth: lineWidth)
+        ZStack {
+            Circle()
+                .stroke(Color.secondary.opacity(isLoading ? 0.45 : 0.3), lineWidth: 1.7)
+            if !isLoading, fraction > 0.001 {
+                Circle()
+                    .trim(from: 0, to: min(fraction, 1))
+                    .stroke(color, style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
         }
-        .drawingGroup()
+        .accessibilityHidden(true)
     }
 }
