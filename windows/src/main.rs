@@ -252,6 +252,14 @@ fn run_app() {
         std::thread::sleep(Duration::from_millis(POLL_MS));
         pump_messages();
 
+        // 自愈：系统的“显示桌面”/最小化命令可能把挂件最小化、隐藏或清掉置顶。
+        // 每轮无焦点检查一次，状态异常时用 SW_SHOWNOACTIVATE 还原并重新置顶。
+        widget.ensure_pinned(rect.0, rect.1, (rect.2 - rect.0).max(1), (rect.3 - rect.1).max(1));
+        if tip_visible {
+            let (tx, ty) = tip.current_pos();
+            tip.ensure_pinned(tx, ty, tip.width.max(1), tip.height.max(1));
+        }
+
         // 消费后台结果
         if let Ok(p) = rx.try_recv() {
             data = p.data;

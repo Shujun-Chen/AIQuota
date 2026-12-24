@@ -14,9 +14,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, RegisterClassW, SetWindowPos, ShowWindow, UpdateLayeredWindow, WINDOW_EX_STYLE,
-    WNDCLASSW, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WS_POPUP,
+    CreateWindowExW, GetWindowLongPtrW, IsIconic, IsWindowVisible, RegisterClassW, SetWindowPos,
+    ShowWindow, UpdateLayeredWindow, GWL_EXSTYLE, WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX, WNDCLASSW,
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_SYSCOMMAND, WS_POPUP,
 };
 
 pub const CLASS_NAME: &str = "DshUsageWidgetClass";
@@ -24,6 +25,7 @@ pub const WS_EX_LAYERED: WINDOW_EX_STYLE = WINDOW_EX_STYLE(0x0008_0000);
 pub const WS_EX_TRANSPARENT: WINDOW_EX_STYLE = WINDOW_EX_STYLE(0x0000_0020);
 pub const WS_EX_TOOLWINDOW: WINDOW_EX_STYLE = WINDOW_EX_STYLE(0x0000_0080);
 pub const WS_EX_NOACTIVATE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(0x0800_0000);
+pub const WS_EX_TOPMOST: WINDOW_EX_STYLE = WINDOW_EX_STYLE(0x0000_0008);
 
 /// 宽字符字符串。
 pub fn wide(s: &str) -> Vec<u16> {
@@ -52,6 +54,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         if msg == WM_CLOSE {
             return LRESULT(0);
         }
+        // 忽略“最小化”系统命令（任务栏“显示桌面”/Win+M 会对顶层窗口发 SC_MINIMIZE），
+        // 桌面挂件必须常驻不消失；WM_SYSCOMMAND 低 4 位是系统保留标志。
+        if msg == WM_SYSCOMMAND && ((wparam.0 as u32) & 0xFFF0) == 0xF020 {
+            return LRESULT(0);
+        }
         windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wparam, lparam)
     }
 }
@@ -69,7 +76,7 @@ impl LayeredWindow {
                 ..Default::default()
             };
             let _ = RegisterClassW(&wcls);
-            let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
             let t = wide(title);
             let hwnd = CreateWindowExW(
                 ex,
@@ -193,6 +200,35 @@ impl LayeredWindow {
     pub fn move_to(&self, x: i32, y: i32, w: i32, h: i32) {
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    }
+
+    /// 自愈“显示桌面”/最小化/置顶丢失：不激活窗口地恢复尺寸与可见性，并重新置顶。
+    /// 系统的“显示桌面”会最小化甚至清掉顶层窗口的 WS_EX_TOPMOST；主循环每轮调用本方法，
+    /// 一旦发现窗口被最小化、隐藏或失去置顶，就用 SW_SHOWNOACTIVATE 还原并重新贴图。
+    pub fn ensure_pinned(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        unsafe {
+            let iconic = IsIconic(self.hwnd).as_bool();
+            let visible = IsWindowVisible(self.hwnd).as_bool();
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as usize;
+            let topmost = (ex & WS_EX_TOPMOST.0 as usize) != 0;
+            if iconic || !visible || !topmost {
+                if iconic || !visible {
+                    // SW_SHOWNOACTIVATE：还原到上次大小/位置但不抢前台焦点
+                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                }
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                // SetWindowPos 后分层窗口内容会被丢弃，必须重新贴一次
+                self.reapply();
+            }
         }
     }
 
