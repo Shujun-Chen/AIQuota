@@ -1,0 +1,963 @@
+//! 悬停明细卡片渲染（深色玻璃仪表盘版，参考 AI 用量面板风格）。
+//!
+//! 版式：
+//!   - 整卡为不透明深蓝紫渐变 + 暖橙/紫/青径向光晕，四角大圆角 + 柔和外投影；
+//!   - 左上超大今日 Token 数字 + 单位，下方一行调用端摘要，右上更新时间；
+//!   - 中部双列订阅网格：官方图标 + 名称 + 计划标签，右上是最高已用/积分/余额，
+//!     窗口用「标签+百分比」并排细彩条 + 重置倒计时，余额行独立，备注小字换行；
+//!   - 纯余额订阅（DeepSeek）用通栏余额条；
+//!   - 底部「今日 Token 明细」按调用端分两栏：组头小计 + 占比条 + 子项圆点/金额/占比。
+//!
+//! 约束：卡片内部最终像素 alpha 一律为 255（分层窗口半透明洞的历史坑）；
+//! 仅卡片外圈的柔和投影使用 alpha < 255，画在透明像素上，预乘合成干净。
+
+use crate::canvas::{downsample, fill_circle, fill_rect, fill_rounded_rect, stroke_rounded_rect, Canvas};
+use crate::font::{FontCache, LoadedFont};
+use crate::icons::draw_brand_icon_ss as draw_brand_icon;
+use crate::model::{TipBlock, TipModel, TipRow};
+use crate::render::{PCT_HOT, PCT_WARN};
+use crate::text::draw_text;
+
+/// 弹窗面积较大，用 2× 超采样兼顾抗锯齿与渲染耗时（约 4× 提速）。
+const SS_TIP: u32 = 2;
+const FS: f32 = SS_TIP as f32;
+
+// ── 画布与卡片几何（逻辑像素）──
+const CARD_W: f32 = 480.0;
+const M_LEFT: f32 = 12.0;
+const M_RIGHT: f32 = 12.0;
+const M_TOP: f32 = 10.0;
+const M_BOTTOM: f32 = 22.0;
+/// 供 main.rs 窗口定位扣除透明投影边距。
+pub const MARGIN_LEFT: i32 = 12;
+pub const MARGIN_BOTTOM: i32 = 22;
+const TW: f32 = CARD_W + M_LEFT + M_RIGHT;
+const CARD_R: f32 = 16.0;
+
+const PAD_X: f32 = 20.0;
+const PAD_TOP: f32 = 16.0;
+const PAD_BOTTOM: f32 = 18.0;
+
+const HEADER_LABEL_H: f32 = 18.0;
+const HEADER_BIG_H: f32 = 46.0;
+const HEADER_SUB_H: f32 = 18.0;
+const HEADER_DIV_GAP_TOP: f32 = 12.0;
+const HEADER_DIV_GAP_BOT: f32 = 14.0;
+
+const GRID_GAP_X: f32 = 14.0;
+const GRID_GAP_Y: f32 = 14.0;
+const TILE_PAD_X: f32 = 13.0;
+const TILE_PAD_Y: f32 = 12.0;
+const TILE_PAD_BOTTOM: f32 = 12.0;
+const TILE_R: f32 = 12.0;
+const TILE_HEADER_H: f32 = 22.0;
+const TILE_HEADER_GAP: f32 = 8.0;
+const TILE_BAND_H: f32 = 38.0;
+const TILE_EXTRA_H: f32 = 18.0;
+const TILE_LINE_H: f32 = 14.5;
+
+const BAL_GAP_TOP: f32 = 14.0;
+const BAL_H: f32 = 42.0;
+const BAL_GAP_Y: f32 = 8.0;
+
+const TOK_ITEM_H: f32 = 19.5;
+
+// ── 配色：卡片内部所有实色 alpha = 255；叠加层用 alpha<255 混合在不透明底上 ──
+const INK: [u8; 4] = [247, 249, 255, 255];
+const INK2: [u8; 4] = [188, 196, 224, 255];
+const MUTED: [u8; 4] = [156, 165, 196, 255];
+const FAINT: [u8; 4] = [132, 141, 172, 255];
+const AMBER: [u8; 4] = [255, 198, 124, 255];
+const HOT: [u8; 4] = [255, 110, 104, 255];
+const WARN: [u8; 4] = [255, 188, 86, 255];
+
+/// 订阅官方图标 kind → 主题强调色。
+fn accent_for_kind(kind: &str) -> [u8; 3] {
+    match kind {
+        "kimi-coding" => [255, 174, 87],
+        "minimax-credits" => [192, 132, 252],
+        "opencode" => [94, 200, 255],
+        "opendesign-plan" => [95, 227, 176],
+        "deepseek-balance" => [124, 155, 255],
+        _ => [176, 186, 214],
+    }
+}
+
+/// 今日 Token 子项标签（供应商名）→ 圆点强调色。
+fn accent_for_label(label: &str) -> [u8; 3] {
+    match label {
+        "Kimi" => [255, 174, 87],
+        "MiniMax" => [192, 132, 252],
+        "OpenCode" => [94, 200, 255],
+        "OpenDesign" => [95, 227, 176],
+        "DeepSeek" => [124, 155, 255],
+        _ => [170, 180, 210],
+    }
+}
+
+fn group_accent(index: usize) -> [u8; 3] {
+    match index {
+        0 => [255, 174, 87],
+        1 => [146, 162, 255],
+        2 => [95, 227, 176],
+        3 => [94, 200, 255],
+        _ => [176, 186, 214],
+    }
+}
+
+/// 百分比文字颜色：>=85% 珊瑚红、>=70% 琥珀、其余近白。
+fn status_ink(pct: Option<f64>) -> [u8; 4] {
+    match pct {
+        Some(p) if p >= PCT_HOT => HOT,
+        Some(p) if p >= PCT_WARN => WARN,
+        _ => INK,
+    }
+}
+
+// ── 字体集合 ──
+struct Fonts<'a> {
+    ai: LoadedFont<'a>,
+    big: LoadedFont<'a>,
+    unit: LoadedFont<'a>,
+    subline: LoadedFont<'a>,
+    foot: LoadedFont<'a>,
+    title: LoadedFont<'a>,
+    tag: LoadedFont<'a>,
+    metric: LoadedFont<'a>,
+    subtitle_s: LoadedFont<'a>,
+    win_l: LoadedFont<'a>,
+    win_v: LoadedFont<'a>,
+    reset: LoadedFont<'a>,
+    reset_s: LoadedFont<'a>,
+    reset_xs: LoadedFont<'a>,
+    extra_l: LoadedFont<'a>,
+    extra_v: LoadedFont<'a>,
+    note: LoadedFont<'a>,
+    tok_head: LoadedFont<'a>,
+    tok_t: LoadedFont<'a>,
+    tok_v: LoadedFont<'a>,
+    item_l: LoadedFont<'a>,
+    item_v: LoadedFont<'a>,
+    item_p: LoadedFont<'a>,
+    bal_l: LoadedFont<'a>,
+    bal_v: LoadedFont<'a>,
+}
+
+impl<'a> Fonts<'a> {
+    fn new(fc: &'a FontCache) -> Self {
+        Fonts {
+            ai: fc.get_semibold(13.0, SS_TIP),
+            big: fc.get_bold(40.0, SS_TIP),
+            unit: fc.get_semibold(15.0, SS_TIP),
+            subline: fc.get(11.5, SS_TIP),
+            foot: fc.get(11.0, SS_TIP),
+            title: fc.get_bold(13.5, SS_TIP),
+            tag: fc.get(11.0, SS_TIP),
+            metric: fc.get_bold(14.5, SS_TIP),
+            subtitle_s: fc.get_semibold(11.5, SS_TIP),
+            win_l: fc.get(11.5, SS_TIP),
+            win_v: fc.get_semibold(11.5, SS_TIP),
+            reset: fc.get(10.5, SS_TIP),
+            reset_s: fc.get(9.5, SS_TIP),
+            reset_xs: fc.get(9.0, SS_TIP),
+            extra_l: fc.get(11.5, SS_TIP),
+            extra_v: fc.get_semibold(12.0, SS_TIP),
+            note: fc.get(10.5, SS_TIP),
+            tok_head: fc.get_semibold(12.5, SS_TIP),
+            tok_t: fc.get_semibold(12.5, SS_TIP),
+            tok_v: fc.get_semibold(12.5, SS_TIP),
+            item_l: fc.get(11.5, SS_TIP),
+            item_v: fc.get_semibold(11.5, SS_TIP),
+            item_p: fc.get(10.5, SS_TIP),
+            bal_l: fc.get(11.5, SS_TIP),
+            bal_v: fc.get_semibold(13.5, SS_TIP),
+        }
+    }
+}
+
+// ── 基础绘制辅助 ──
+fn measure(font: &LoadedFont, text: &str) -> f32 {
+    font.measure(text) / FS
+}
+
+/// 基线绘制：baseline 为逻辑坐标基线 y。
+fn draw_baseline(canvas: &mut Canvas, font: &LoadedFont, x: f32, baseline: f32, text: &str, color: [u8; 4]) {
+    if text.is_empty() {
+        return;
+    }
+    let y = baseline - font.ascent() / FS;
+    draw_text(canvas, font, x * FS, y * FS, text, color);
+}
+
+fn draw_right_baseline(canvas: &mut Canvas, font: &LoadedFont, right: f32, baseline: f32, text: &str, color: [u8; 4]) {
+    if text.is_empty() {
+        return;
+    }
+    let w = measure(font, text);
+    draw_baseline(canvas, font, right - w, baseline, text, color);
+}
+
+fn ellipsize(font: &LoadedFont, text: &str, max_w: f32) -> String {
+    if measure(font, text) <= max_w {
+        return text.to_string();
+    }
+    let mut s = String::new();
+    for ch in text.chars() {
+        let mut trial = s.clone();
+        trial.push(ch);
+        trial.push('…');
+        if measure(font, &trial) > max_w {
+            break;
+        }
+        s.push(ch);
+    }
+    format!("{}…", s)
+}
+
+/// 截断并强制加省略号（最后一字符让位给「…」）。
+fn truncate_ellipsis(font: &LoadedFont, text: &str, max_w: f32) -> String {
+    let mut s = String::new();
+    for ch in text.chars() {
+        let mut trial = s.clone();
+        trial.push(ch);
+        trial.push('…');
+        if measure(font, &trial) > max_w {
+            break;
+        }
+        s.push(ch);
+    }
+    format!("{}…", s)
+}
+
+fn wrap_text(font: &LoadedFont, text: &str, max_w: f32, max_lines: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if text.is_empty() || max_lines == 0 {
+        return out;
+    }
+    if measure(font, text) <= max_w {
+        out.push(text.to_string());
+        return out;
+    }
+    let segs: Vec<&str> = text.split(" · ").collect();
+    let parts: Vec<&str> = if segs.len() > 1 { segs } else { vec![text] };
+    for seg in parts {
+        if measure(font, seg) <= max_w {
+            out.push(seg.to_string());
+            continue;
+        }
+        let mut cur = String::new();
+        for ch in seg.chars() {
+            let mut cand = cur.clone();
+            cand.push(ch);
+            if measure(font, &cand) <= max_w || cur.is_empty() {
+                cur = cand;
+            } else {
+                out.push(cur);
+                cur = ch.to_string();
+            }
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+    }
+    if out.len() > max_lines {
+        out.truncate(max_lines);
+        if let Some(last) = out.last_mut() {
+            *last = truncate_ellipsis(font, last, max_w);
+        }
+    }
+    out
+}
+
+fn split_headline(s: &str) -> (String, String) {
+    for suffix in ["亿", "万"] {
+        if let Some(pos) = s.find(suffix) {
+            return (s[..pos].to_string(), format!("{} tokens", suffix));
+        }
+    }
+    (s.to_string(), "tokens".to_string())
+}
+
+fn reset_display(note: &str, tight: bool) -> String {
+    if note.is_empty() {
+        return String::new();
+    }
+    if note == "已重置" || note.contains("限流") || note.contains("失败") {
+        return note.to_string();
+    }
+    if tight {
+        format!("{}后重置", note)
+    } else {
+        format!("{} 后重置", note)
+    }
+}
+
+fn parse_pct(s: &str) -> f32 {
+    s.trim().trim_end_matches('%').parse::<f32>().unwrap_or(0.0) / 100.0
+}
+
+fn inside_round(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
+    if px < x || px > x + w || py < y || py > y + h {
+        return false;
+    }
+    let qx = px.clamp(x + r, x + w - r);
+    let qy = py.clamp(y + r, y + h - r);
+    let dx = px - qx;
+    let dy = py - qy;
+    dx * dx + dy * dy <= r * r
+}
+
+fn add_glow(r: &mut f32, g: &mut f32, b: &mut f32, u: f32, v: f32, w: f32, h: f32, gu: f32, gv: f32, radius: f32, col: [f32; 3], strength: f32) {
+    let dx = (u - gu) * w;
+    let dy = (v - gv) * h;
+    let d = (dx * dx + dy * dy).sqrt() / (radius * w);
+    if d < 2.4 {
+        let k = strength * (-d * d).exp();
+        *r += col[0] * k;
+        *g += col[1] * k;
+        *b += col[2] * k;
+    }
+}
+
+fn gradient_color(u: f32, v: f32, w: f32, h: f32, ix: i32, iy: i32) -> [u8; 3] {
+    let t = (u * 0.58 + v * 0.42).clamp(0.0, 1.0);
+    let a = [15.0f32, 22.0, 52.0];
+    let b = [36.0, 18.0, 58.0];
+    let mut r = a[0] + (b[0] - a[0]) * t;
+    let mut g = a[1] + (b[1] - a[1]) * t;
+    let mut bl = a[2] + (b[2] - a[2]) * t;
+    add_glow(&mut r, &mut g, &mut bl, u, v, w, h, 0.62, 0.32, 0.30, [255.0, 142.0, 80.0], 0.40);
+    add_glow(&mut r, &mut g, &mut bl, u, v, w, h, 0.94, 0.18, 0.28, [226.0, 76.0, 160.0], 0.16);
+    add_glow(&mut r, &mut g, &mut bl, u, v, w, h, 0.08, 0.86, 0.34, [112.0, 88.0, 255.0], 0.26);
+    add_glow(&mut r, &mut g, &mut bl, u, v, w, h, 0.03, 0.34, 0.28, [36.0, 150.0, 190.0], 0.12);
+    // 轻微有序噪声，防止大面积渐变出现色带
+    let n = (((ix.wrapping_mul(73856093)) ^ (iy.wrapping_mul(19349663))) & 3) as f32;
+    let d = (n - 1.5) * 1.1;
+    let out = [
+        (r + d).round().clamp(0.0, 255.0) as u8,
+        (g + d).round().clamp(0.0, 255.0) as u8,
+        (bl + d).round().clamp(0.0, 255.0) as u8,
+    ];
+    out
+}
+
+/// 画卡片不透明渐变底（圆角裁剪）。
+fn paint_card_bg(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let cw_log = canvas.w as f32 / FS;
+    let ch_log = canvas.h as f32 / FS;
+    let gx0 = x.floor().max(0.0) as i32;
+    let gy0 = y.floor().max(0.0) as i32;
+    let gx1 = (x + w).ceil().min(cw_log) as i32;
+    let gy1 = (y + h).ceil().min(ch_log) as i32;
+    let gw = (gx1 - gx0).max(1) as usize;
+    let gh = (gy1 - gy0).max(1) as usize;
+    let mut grad = vec![[0u8; 3]; gw * gh];
+    for j in 0..gh {
+        let ly = (gy0 + j as i32) as f32 + 0.5;
+        let v = (ly - y) / h;
+        for i in 0..gw {
+            let lx = (gx0 + i as i32) as f32 + 0.5;
+            let u = (lx - x) / w;
+            grad[j * gw + i] = gradient_color(u, v, w, h, gx0 + i as i32, gy0 + j as i32);
+        }
+    }
+    let px0 = (x * FS).floor().max(0.0) as i32;
+    let py0 = (y * FS).floor().max(0.0) as i32;
+    let px1 = ((x + w) * FS).ceil().min(canvas.w as f32) as i32;
+    let py1 = ((y + h) * FS).ceil().min(canvas.h as f32) as i32;
+    for py in py0..py1 {
+        let ly = (py as f32 + 0.5) / FS;
+        let j = ((ly.floor() as i32) - gy0).clamp(0, gh as i32 - 1) as usize;
+        for px in px0..px1 {
+            let lx = (px as f32 + 0.5) / FS;
+            if inside_round(lx, ly, x, y, w, h, r) {
+                let i = ((lx.floor() as i32) - gx0).clamp(0, gw as i32 - 1) as usize;
+                let c = grad[j * gw + i];
+                canvas.put(px, py, [c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+}
+
+/// 柔和外投影：解析圆角矩形有向距离 + 高斯衰减 + 外圈线性收尾，单遍无带状阶梯。
+fn draw_soft_shadow(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let cx = x + w * 0.5;
+    // 阴影中心必须与卡片同心：若向下偏移，底边正下方阴影反而比更远处浅，
+    // 从卡片到桌面会出现"先浅后深"的细透明带观感。
+    let cy = y + h * 0.5;
+    let hw = w * 0.5;
+    let hh = h * 0.5;
+    let spread = 16.0f32;
+    let sigma = 5.0f32;
+    let alpha0 = 0.36f32;
+    let cw_log = canvas.w as f32 / FS;
+    let ch_log = canvas.h as f32 / FS;
+    let lx0 = (x - spread).max(0.0);
+    let ly0 = (y - spread).max(0.0);
+    let lx1 = (x + w + spread).min(cw_log);
+    let ly1 = (y + h + spread + 6.0).min(ch_log);
+    let px0 = (lx0 * FS).floor() as i32;
+    let py0 = (ly0 * FS).floor() as i32;
+    let px1 = (lx1 * FS).ceil() as i32;
+    let py1 = (ly1 * FS).ceil() as i32;
+    for py in py0..py1 {
+        for px in px0..px1 {
+            let lx = (px as f32 + 0.5) / FS;
+            let ly = (py as f32 + 0.5) / FS;
+            let qx = (lx - cx).abs() - (hw - r);
+            let qy = (ly - cy).abs() - (hh - r);
+            let sd = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+            // 卡片边界附近（含内部）都计算阴影，内部会被卡片不透明底覆盖，
+            // 只留下边界与周围一圈自然阴影，避免出现断开的透明缝。
+            if sd >= spread || sd <= -spread {
+                continue;
+            }
+            let t = sd / sigma;
+            let edge = if sd > 0.0 { 1.0 - sd / spread } else { 1.0 };
+            let a = alpha0 * (-t * t).exp() * edge;
+            let ai = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+            if ai > 0 {
+                canvas.blend(px, py, [8, 10, 22, ai]);
+            }
+        }
+    }
+}
+
+// ── 订阅卡片 ──
+fn tile_lines(blk: &TipBlock, fonts: &Fonts, content_w: f32) -> Vec<String> {
+    let mut out = Vec::new();
+    for ln in &blk.lines {
+        out.extend(wrap_text(&fonts.note, ln, content_w, 2));
+    }
+    out
+}
+
+fn tile_height(blk: &TipBlock, fonts: &Fonts, content_w: f32) -> f32 {
+    let fills = blk.rows.iter().filter(|r| r.fill.is_some()).count();
+    let extras = blk.rows.len().saturating_sub(fills);
+    let lines = tile_lines(blk, fonts, content_w);
+    let mut h = TILE_PAD_Y + TILE_HEADER_H + TILE_HEADER_GAP;
+    if fills > 0 {
+        h += TILE_BAND_H;
+    }
+    if extras > 0 {
+        if fills > 0 {
+            h += 4.0;
+        }
+        h += extras as f32 * TILE_EXTRA_H;
+    }
+    if !lines.is_empty() {
+        if fills > 0 || extras > 0 {
+            h += 4.0;
+        }
+        h += lines.len() as f32 * TILE_LINE_H;
+    }
+    h += TILE_PAD_BOTTOM;
+    h
+}
+
+fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock, fonts: &Fonts) {
+    fill_rounded_rect(canvas, x * FS, y * FS, w * FS, h * FS, TILE_R * FS, [255, 255, 255, 11]);
+    stroke_rounded_rect(canvas, x * FS, y * FS, w * FS, h * FS, TILE_R * FS, 1.0 * FS, [255, 255, 255, 24]);
+    let x0 = x + TILE_PAD_X;
+    let xr = x + w - TILE_PAD_X;
+    let cw = xr - x0;
+    let acc = accent_for_kind(&blk.icon);
+    let acc_ink = [acc[0], acc[1], acc[2], 255];
+
+    let mut cy = y + TILE_PAD_Y;
+    // 头部：图标 + 名称 + 标签 + 右侧关键数字/次级文本
+    let hb = cy + 11.0 + 4.8;
+    let text_cy = hb - 4.8;
+    let mut tx = x0;
+    if !blk.icon.is_empty() {
+        draw_brand_icon(canvas, &blk.icon, x0 + 7.0, text_cy - 0.2, 14.0, 14.0, acc_ink, SS_TIP);
+        tx = x0 + 20.5;
+    }
+    draw_baseline(canvas, &fonts.title, tx, hb, &blk.title, INK);
+    let tw = measure(&fonts.title, &blk.title);
+    if !blk.tag.is_empty() {
+        draw_baseline(canvas, &fonts.tag, tx + tw + 5.5, hb, &blk.tag, FAINT);
+    }
+    if !blk.subtitle.is_empty() {
+        draw_right_baseline(canvas, &fonts.subtitle_s, xr, hb, &blk.subtitle, AMBER);
+    } else if !blk.headline.is_empty() {
+        let ink = status_ink(blk.headline_used);
+        draw_right_baseline(canvas, &fonts.metric, xr, hb, &blk.headline, ink);
+    }
+    cy += TILE_HEADER_H + TILE_HEADER_GAP;
+
+    // 窗口带：并排小列（标签+值 / 彩条 / 倒计时）
+    let fills: Vec<&TipRow> = blk.rows.iter().filter(|r| r.fill.is_some()).collect();
+    let has_fills = !fills.is_empty();
+    if has_fills {
+        let cols = fills.len();
+        let tight = cols >= 3;
+        let gap = if tight { 4.0 } else { 10.0 };
+        let col_w = (cw - gap * (cols as f32 - 1.0)) / cols as f32;
+        // 同一张卡里所有倒计时统一字号：10.5 → 9.5 → 9.0 逐级兜底，
+        // 只有极端超长（如 23h59m 后重置）才会进入截断分支
+        let resets: Vec<String> = fills.iter().map(|r| reset_display(&r.note, tight)).collect();
+        let use_small = resets.iter().any(|s| measure(&fonts.reset, s) > col_w);
+        let use_xs = resets.iter().any(|s| measure(&fonts.reset_s, s) > col_w);
+        let f_reset = if use_xs {
+            &fonts.reset_xs
+        } else if use_small {
+            &fonts.reset_s
+        } else {
+            &fonts.reset
+        };
+        for (i, row) in fills.iter().enumerate() {
+            let cx0 = x0 + i as f32 * (col_w + gap);
+            let cxr = cx0 + col_w;
+            let lbl_base = cy + 11.5;
+            draw_baseline(canvas, &fonts.win_l, cx0, lbl_base, &row.label, INK2);
+            draw_right_baseline(canvas, &fonts.win_v, cxr, lbl_base, &row.value, status_ink(row.used));
+            let bar_y = cy + 17.0;
+            let bar_h = 4.5;
+            fill_rounded_rect(canvas, cx0 * FS, bar_y * FS, col_w * FS, bar_h * FS, (bar_h * 0.5) * FS, [255, 255, 255, 30]);
+            let frac = (row.fill.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0) as f32;
+            if frac > 0.0 {
+                let fw = bar_h.max(col_w * frac);
+                fill_rounded_rect(canvas, cx0 * FS, bar_y * FS, fw * FS, bar_h * FS, (bar_h * 0.5) * FS, acc_ink);
+            }
+            let reset = &resets[i];
+            if !reset.is_empty() {
+                let rb = bar_y + bar_h + 10.5;
+                let ink = if reset.contains("限流") { HOT } else { MUTED };
+                if measure(f_reset, reset) <= col_w {
+                    draw_baseline(canvas, f_reset, cx0, rb, reset, ink);
+                } else {
+                    let s = ellipsize(f_reset, reset, col_w);
+                    draw_baseline(canvas, f_reset, cx0, rb, &s, ink);
+                }
+            }
+        }
+        cy += TILE_BAND_H;
+    }
+
+    // 非进度条行（如余额）
+    let mut first_extra = true;
+    for row in blk.rows.iter().filter(|r| r.fill.is_none()) {
+        if first_extra && has_fills {
+            cy += 4.0;
+        }
+        first_extra = false;
+        let base = cy + 12.5;
+        draw_baseline(canvas, &fonts.extra_l, x0, base, &row.label, MUTED);
+        draw_right_baseline(canvas, &fonts.extra_v, xr, base, &row.value, INK);
+        cy += TILE_EXTRA_H;
+    }
+
+    // 小字备注（换行、最多两行）
+    let lines = tile_lines(blk, fonts, cw);
+    if !lines.is_empty() {
+        if has_fills || blk.rows.len() != fills.len() {
+            cy += 4.0;
+        }
+        for ln in lines {
+            draw_baseline(canvas, &fonts.note, x0, cy + 10.5, &ln, MUTED);
+            cy += TILE_LINE_H;
+        }
+    }
+}
+
+// ── 纯余额条 ──
+fn draw_balance_row(canvas: &mut Canvas, x: f32, y: f32, w: f32, blk: &TipBlock, fonts: &Fonts) {
+    fill_rounded_rect(canvas, x * FS, y * FS, w * FS, BAL_H * FS, TILE_R * FS, [255, 255, 255, 9]);
+    stroke_rounded_rect(canvas, x * FS, y * FS, w * FS, BAL_H * FS, TILE_R * FS, 1.0 * FS, [255, 255, 255, 22]);
+    let x0 = x + 14.0;
+    let xr = x + w - 14.0;
+    let acc = accent_for_kind(&blk.icon);
+    let acc_ink = [acc[0], acc[1], acc[2], 255];
+    let center = y + BAL_H * 0.5;
+    let base = center + 4.9;
+    let mut tx = x0;
+    if !blk.icon.is_empty() {
+        draw_brand_icon(canvas, &blk.icon, x0 + 7.5, center - 0.2, 15.0, 15.0, acc_ink, SS_TIP);
+        tx = x0 + 15.0 + 7.0;
+    }
+    draw_baseline(canvas, &fonts.title, tx, base, &blk.title, INK);
+    let tw = measure(&fonts.title, &blk.title);
+    if !blk.tag.is_empty() {
+        draw_baseline(canvas, &fonts.tag, tx + tw + 5.5, base, &blk.tag, FAINT);
+    }
+    if !blk.subtitle.is_empty() {
+        draw_right_baseline(canvas, &fonts.bal_v, xr, base, &blk.subtitle, INK);
+        let vw = measure(&fonts.bal_v, &blk.subtitle);
+        draw_right_baseline(canvas, &fonts.bal_l, xr - vw - 8.0, base, "余额", MUTED);
+    } else if !blk.headline.is_empty() {
+        draw_right_baseline(canvas, &fonts.metric, xr, base, &blk.headline, status_ink(blk.headline_used));
+    }
+}
+
+// ── 今日 Token 明细 ──
+struct TGroup<'a> {
+    head: &'a TipRow,
+    items: Vec<&'a TipRow>,
+}
+
+fn build_groups(blk: &TipBlock) -> Vec<TGroup<'_>> {
+    let mut out: Vec<TGroup> = Vec::new();
+    for r in &blk.rows {
+        if r.is_group {
+            out.push(TGroup { head: r, items: Vec::new() });
+        } else if let Some(last) = out.last_mut() {
+            last.items.push(r);
+        }
+    }
+    out
+}
+
+fn group_height(g: &TGroup) -> f32 {
+    16.0 + 5.0 + 4.0 + 8.0 + g.items.len() as f32 * TOK_ITEM_H
+}
+
+/// 计算 Token 区块总高度（含顶部 14px 间距与分割线）。
+fn token_section_height(groups: &[TGroup], inner_w: f32) -> f32 {
+    if groups.is_empty() {
+        return 0.0;
+    }
+    let lead = 14.0 + 1.0 + 12.0 + 16.0 + 8.0;
+    if groups.len() <= 2 {
+        let _ = inner_w;
+        let h = groups.iter().map(group_height).fold(0.0f32, f32::max);
+        lead + h
+    } else {
+        let mut total = 0.0f32;
+        for (i, g) in groups.iter().enumerate() {
+            total += group_height(g);
+            if i + 1 < groups.len() {
+                total += 10.0;
+            }
+        }
+        lead + total
+    }
+}
+
+fn max_pct_width(groups: &[TGroup], fonts: &Fonts) -> f32 {
+    let mut pw = 22.0f32;
+    for g in groups {
+        pw = pw.max(measure(&fonts.item_p, &g.head.note));
+        for it in &g.items {
+            pw = pw.max(measure(&fonts.item_p, &it.note));
+        }
+    }
+    pw
+}
+
+fn draw_group(canvas: &mut Canvas, cx0: f32, cxr: f32, y: f32, g: &TGroup, accent: [u8; 3], pct_col: f32, fonts: &Fonts) -> f32 {
+    let val_right = cxr - pct_col - 6.0;
+    let gacc = [accent[0], accent[1], accent[2], 255];
+    let hb = y + 12.0;
+    fill_rounded_rect(canvas, cx0 * FS, (hb - 7.2) * FS, 6.0 * FS, 6.0 * FS, 1.8 * FS, gacc);
+    draw_baseline(canvas, &fonts.tok_t, cx0 + 13.0, hb, &g.head.label, INK);
+    draw_right_baseline(canvas, &fonts.tok_v, val_right, hb, &g.head.value, INK);
+    draw_right_baseline(canvas, &fonts.item_p, cxr, hb, &g.head.note, MUTED);
+
+    let bar_y = y + 21.0;
+    let bar_h = 4.0;
+    fill_rounded_rect(canvas, cx0 * FS, bar_y * FS, (cxr - cx0) * FS, bar_h * FS, (bar_h * 0.5) * FS, [255, 255, 255, 26]);
+    let frac = parse_pct(&g.head.note).clamp(0.0, 1.0);
+    if frac > 0.0 {
+        let fw = bar_h.max((cxr - cx0) * frac);
+        fill_rounded_rect(canvas, cx0 * FS, bar_y * FS, fw * FS, bar_h * FS, (bar_h * 0.5) * FS, gacc);
+    }
+
+    let mut iy = y + 33.0;
+    for it in &g.items {
+        let base = iy + 13.6;
+        let icc = accent_for_label(&it.label);
+        let dot_ink = [icc[0], icc[1], icc[2], 255];
+        fill_rounded_rect(canvas, (cx0 + 1.2) * FS, (base - 6.6) * FS, 5.2 * FS, 5.2 * FS, 1.5 * FS, dot_ink);
+        draw_baseline(canvas, &fonts.item_l, cx0 + 13.0, base, &it.label, INK2);
+        draw_right_baseline(canvas, &fonts.item_v, val_right, base, &it.value, INK);
+        draw_right_baseline(canvas, &fonts.item_p, cxr, base, &it.note, MUTED);
+        iy += TOK_ITEM_H;
+    }
+    33.0 + g.items.len() as f32 * TOK_ITEM_H
+}
+
+fn draw_token_section(canvas: &mut Canvas, x0: f32, xr: f32, y: f32, inner_w: f32, groups: &[TGroup], fonts: &Fonts) {
+    let mut cy = y + 14.0;
+    fill_rect(canvas, x0 * FS, cy * FS, inner_w * FS, 1.0 * FS, [255, 255, 255, 26]);
+    cy += 1.0 + 12.0;
+    draw_baseline(canvas, &fonts.tok_head, x0, cy + 12.0, "今日 Token 明细", INK2);
+    draw_right_baseline(canvas, &fonts.note, xr, cy + 12.0, "按调用端占比", FAINT);
+    cy += 16.0 + 8.0;
+    let pct_col = max_pct_width(groups, fonts);
+    if groups.len() == 1 {
+        draw_group(canvas, x0, xr, cy, &groups[0], group_accent(0), pct_col, fonts);
+    } else if groups.len() == 2 {
+        let gap = 16.0f32;
+        let col_w = (inner_w - gap) * 0.5;
+        for (i, g) in groups.iter().enumerate() {
+            let cx0 = x0 + i as f32 * (col_w + gap);
+            draw_group(canvas, cx0, cx0 + col_w, cy, g, group_accent(i), pct_col, fonts);
+        }
+    } else {
+        for (i, g) in groups.iter().enumerate() {
+            let h = draw_group(canvas, x0, xr, cy, g, group_accent(i), pct_col, fonts);
+            cy += h + if i + 1 < groups.len() { 10.0 } else { 0.0 };
+        }
+    }
+}
+
+/// 画悬停明细卡片，返回含外圈投影透明边距的降采样画布。
+pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
+    let fonts = Fonts::new(fonts);
+    let inner_w = CARD_W - PAD_X * 2.0;
+    let x0 = M_LEFT + PAD_X;
+    let xr = M_LEFT + CARD_W - PAD_X;
+    let tile_w = (inner_w - GRID_GAP_X) * 0.5;
+    let tile_cw = tile_w - TILE_PAD_X * 2.0;
+
+    // 分区：普通订阅卡片 / 纯余额条 / 今日 Token
+    let token_block = model.blocks.iter().find(|b| b.kind == "token");
+    let balances: Vec<&TipBlock> = model.blocks.iter().filter(|b| b.kind == "balance").collect();
+    let grid_blocks: Vec<&TipBlock> = model.blocks.iter().filter(|b| b.kind != "token" && b.kind != "balance").collect();
+
+    // 头部文字
+    let (big_num, big_unit) = match token_block {
+        Some(tb) if !tb.headline.is_empty() => split_headline(&tb.headline),
+        _ => ("—".to_string(), String::new()),
+    };
+    let mut sub_parts: Vec<String> = Vec::new();
+    if let Some(tb) = token_block {
+        for r in &tb.rows {
+            if r.is_group {
+                sub_parts.push(format!("{} {}", r.label, r.value));
+            }
+        }
+    }
+    let subline = if sub_parts.is_empty() { String::new() } else { format!("今日 Token · {}", sub_parts.join(" · ")) };
+
+    // 网格行高
+    let n_grid = grid_blocks.len();
+    let grid_rows = (n_grid + 1) / 2;
+    let mut row_heights: Vec<f32> = Vec::with_capacity(grid_rows);
+    for r in 0..grid_rows {
+        let i = r * 2;
+        let h1 = tile_height(grid_blocks[i], &fonts, tile_cw);
+        let h2 = if i + 1 < n_grid { tile_height(grid_blocks[i + 1], &fonts, tile_cw) } else { 0.0 };
+        row_heights.push(h1.max(h2).max(70.0));
+    }
+    let grid_h: f32 = row_heights.iter().sum::<f32>() + if grid_rows > 1 { (grid_rows as f32 - 1.0) * GRID_GAP_Y } else { 0.0 };
+    let bal_h: f32 = if balances.is_empty() { 0.0 } else { BAL_GAP_TOP + balances.len() as f32 * BAL_H + (balances.len() as f32 - 1.0) * BAL_GAP_Y };
+    let groups = match token_block {
+        Some(tb) => build_groups(tb),
+        None => Vec::new(),
+    };
+    let tok_h = token_section_height(&groups, inner_w);
+
+    // 总高度
+    let mut y = M_TOP + PAD_TOP;
+    y += HEADER_LABEL_H + HEADER_BIG_H + HEADER_SUB_H + HEADER_DIV_GAP_TOP + 1.0 + HEADER_DIV_GAP_BOT;
+    if n_grid > 0 {
+        y += grid_h;
+    }
+    y += bal_h;
+    y += tok_h;
+    y += PAD_BOTTOM;
+    let card_bottom = y;
+    let card_h = card_bottom - M_TOP;
+    let th = (card_bottom + M_BOTTOM).round() as u32;
+    let tw = TW.round() as u32;
+
+    let mut canvas = Canvas::new(tw * SS_TIP, th * SS_TIP);
+    draw_soft_shadow(&mut canvas, M_LEFT, M_TOP, CARD_W, card_h, CARD_R);
+    paint_card_bg(&mut canvas, M_LEFT, M_TOP, CARD_W, card_h, CARD_R);
+
+    // 头部
+    let mut cy = M_TOP + PAD_TOP;
+    let label_base = cy + 13.5;
+    draw_baseline(&mut canvas, &fonts.ai, x0, label_base, "AI 用量", [206, 214, 238, 255]);
+    if !model.footer.is_empty() {
+        draw_right_baseline(&mut canvas, &fonts.foot, xr, label_base, &model.footer, MUTED);
+    }
+    cy += HEADER_LABEL_H;
+    let big_base = cy + 38.0;
+    draw_baseline(&mut canvas, &fonts.big, x0 - 1.0, big_base, &big_num, INK);
+    let num_w = measure(&fonts.big, &big_num);
+    if !big_unit.is_empty() {
+        draw_baseline(&mut canvas, &fonts.unit, x0 + num_w + 7.0, big_base, &big_unit, [196, 204, 232, 255]);
+    }
+    cy += HEADER_BIG_H;
+    if !subline.is_empty() {
+        let sub_base = cy + 13.0;
+        fill_circle(&mut canvas, (x0 + 3.0) * FS, (sub_base - 4.2) * FS, 3.0 * FS, [255, 174, 87, 255]);
+        draw_baseline(&mut canvas, &fonts.subline, x0 + 12.0, sub_base, &subline, INK2);
+    }
+    cy += HEADER_SUB_H;
+    cy += HEADER_DIV_GAP_TOP;
+    fill_rect(&mut canvas, x0 * FS, cy * FS, inner_w * FS, 1.0 * FS, [255, 255, 255, 26]);
+    cy += 1.0 + HEADER_DIV_GAP_BOT;
+
+    // 订阅网格
+    if n_grid > 0 {
+        for r in 0..grid_rows {
+            let i = r * 2;
+            let rh = row_heights[r];
+            draw_tile(&mut canvas, x0, cy, tile_w, rh, grid_blocks[i], &fonts);
+            if i + 1 < n_grid {
+                draw_tile(&mut canvas, x0 + tile_w + GRID_GAP_X, cy, tile_w, rh, grid_blocks[i + 1], &fonts);
+            }
+            cy += rh + if r + 1 < grid_rows { GRID_GAP_Y } else { 0.0 };
+        }
+    }
+
+    // 余额条
+    if !balances.is_empty() {
+        cy += BAL_GAP_TOP;
+        for (i, blk) in balances.iter().enumerate() {
+            draw_balance_row(&mut canvas, x0, cy, inner_w, blk, &fonts);
+            cy += BAL_H + if i + 1 < balances.len() { BAL_GAP_Y } else { 0.0 };
+        }
+    }
+
+    // 今日 Token 明细
+    if !groups.is_empty() {
+        draw_token_section(&mut canvas, x0, xr, cy, inner_w, &groups, &fonts);
+    }
+
+    // 外圈描边（1 逻辑像素白色微光）
+    stroke_rounded_rect(&mut canvas, M_LEFT * FS, M_TOP * FS, CARD_W * FS, card_h * FS, CARD_R * FS, 1.0 * FS, [255, 255, 255, 40]);
+
+    downsample(&canvas, tw, th, SS_TIP)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{TipBlock, TipModel, TipRow};
+
+    fn sample_model() -> TipModel {
+        let mut blocks = Vec::new();
+        blocks.push(TipBlock {
+            title: "Kimi".into(),
+            icon: "kimi-coding".into(),
+            kind: "normal".into(),
+            tag: "Coding".into(),
+            headline: "100%".into(),
+            headline_used: Some(100.0),
+            rows: vec![
+                TipRow { label: "5h".into(), value: "100%".into(), note: "59m".into(), used: Some(100.0), fill: Some(100.0), is_group: false },
+                TipRow { label: "月".into(), value: "60.6%".into(), note: "4d3h".into(), used: Some(60.6), fill: Some(60.6), is_group: false },
+            ],
+            ..Default::default()
+        });
+        blocks.push(TipBlock {
+            title: "MiniMax".into(),
+            icon: "minimax-credits".into(),
+            kind: "normal".into(),
+            tag: String::new(),
+            subtitle: "积分 15,982".into(),
+            rows: vec![
+                TipRow { label: "5h".into(), value: "0%".into(), note: "4h59m".into(), used: Some(0.0), fill: Some(0.0), is_group: false },
+                TipRow { label: "周".into(), value: "0%".into(), note: "6d23h".into(), used: Some(0.0), fill: Some(0.0), is_group: false },
+            ],
+            lines: vec!["30 天内到期 13,982 积分 · 最近 12-25".into()],
+            ..Default::default()
+        });
+        blocks.push(TipBlock {
+            title: "OpenDesign".into(),
+            icon: "opendesign-plan".into(),
+            kind: "normal".into(),
+            tag: "Go".into(),
+            headline: "31%".into(),
+            headline_used: Some(31.0),
+            rows: vec![
+                TipRow { label: "5h".into(), value: "31%".into(), note: "2h10m".into(), used: Some(31.0), fill: Some(31.0), is_group: false },
+                TipRow { label: "周".into(), value: "20.6%".into(), note: "5d2h".into(), used: Some(20.6), fill: Some(20.6), is_group: false },
+                TipRow { label: "余额".into(), value: "$1.00".into(), note: String::new(), used: None, fill: None, is_group: false },
+            ],
+            ..Default::default()
+        });
+        blocks.push(TipBlock {
+            title: "DeepSeek".into(),
+            icon: "deepseek-balance".into(),
+            kind: "balance".into(),
+            tag: "API".into(),
+            subtitle: "¥8.42".into(),
+            ..Default::default()
+        });
+        blocks.push(TipBlock {
+            title: "今日 Token".into(),
+            kind: "token".into(),
+            headline: "2.26亿".into(),
+            rows: vec![
+                TipRow { label: "MCode".into(), value: "1.16亿".into(), note: "51%".into(), is_group: true, ..Default::default() },
+                TipRow { label: "Kimi".into(), value: "6511万".into(), note: "29%".into(), is_group: false, ..Default::default() },
+                TipRow { label: "OpenDesign".into(), value: "5040万".into(), note: "22%".into(), is_group: false, ..Default::default() },
+                TipRow { label: "Kimi Code".into(), value: "1.10亿".into(), note: "49%".into(), is_group: true, ..Default::default() },
+                TipRow { label: "Kimi".into(), value: "6787万".into(), note: "30%".into(), is_group: false, ..Default::default() },
+                TipRow { label: "OpenDesign".into(), value: "2659万".into(), note: "12%".into(), is_group: false, ..Default::default() },
+                TipRow { label: "OpenCode".into(), value: "1563万".into(), note: "7%".into(), is_group: false, ..Default::default() },
+            ],
+            ..Default::default()
+        });
+        TipModel { blocks, footer: "更新于 13:24".into() }
+    }
+
+    #[test]
+    fn wrap_text_truncates_with_ellipsis() {
+        let fc = FontCache::new();
+        let f = fc.get(10.5, SS_TIP);
+        let long = "调用失败的原因是一段非常非常长的错误描述信息".repeat(8);
+        let lines = wrap_text(&f, &long, 80.0, 2);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].ends_with('…'), "last line should end with ellipsis: {}", lines[1]);
+        for l in &lines {
+            assert!(measure(&f, l) <= 80.5, "line too wide: {} = {}", l, measure(&f, l));
+        }
+    }
+
+    #[test]
+    fn shadow_no_transparent_gap_under_card() {
+        let fc = FontCache::new();
+        let model = sample_model();
+        let cv = render_tip(&model, &fc);
+        let cx = cv.w as i32 / 2;
+        let mut y = cv.h as i32 - 1;
+        while y > 0 && cv.get(cx, y)[3] == 0 {
+            y -= 1;
+        }
+        // 从底部往上：先经过投影（alpha 0..255 之间），必须连续过渡到不透明卡片，
+        // 中途不允许再出现 alpha == 0 的透明缝隙。
+        let mut saw_shadow = false;
+        while y > 0 && cv.get(cx, y)[3] < 255 {
+            let a = cv.get(cx, y)[3];
+            assert!(a > 0, "transparent gap at y={} under card", y);
+            saw_shadow = true;
+            y -= 1;
+        }
+        assert!(saw_shadow, "expected a soft shadow below the card");
+        assert_eq!(cv.get(cx, y)[3], 255, "shadow must lead into opaque card");
+        // 从第一行阴影开始往下，阴影必须单调变浅（不能先浅后深形成细亮缝）
+        let mut prev = cv.get(cx, y + 1)[3];
+        let mut yy = y + 2;
+        while yy < cv.h as i32 && cv.get(cx, yy)[3] > 0 {
+            let cur = cv.get(cx, yy)[3];
+            assert!(cur <= prev + 1, "shadow brightened below card edge at y={}: {} -> {}", yy, prev, cur);
+            prev = cur;
+            yy += 1;
+        }
+    }
+
+    #[test]
+    fn dark_card_size_alpha_and_opaque_interior() {
+        let fc = FontCache::new();
+        let model = sample_model();
+        let cv = render_tip(&model, &fc);
+        assert_eq!(cv.w, TW as u32);
+        assert!(cv.h > 300);
+        // 四角透明、卡片内部全部不透明
+        assert_eq!(cv.get(0, 0)[3], 0);
+        assert_eq!(cv.get(cv.w as i32 - 1, cv.h as i32 - 1)[3], 0);
+        for yy in 26..(cv.h as i32 - 34) {
+            for xx in 26..(cv.w as i32 - 26) {
+                assert_eq!(cv.get(xx, yy)[3], 255, "pixel ({xx},{yy}) alpha != 255");
+            }
+        }
+    }
+}
