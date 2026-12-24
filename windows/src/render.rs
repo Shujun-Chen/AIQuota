@@ -163,15 +163,16 @@ fn fit_font<'a>(fonts: &'a FontCache, spec_px: f32, text: &str, max_w: f32, bold
     }
 }
 
-fn badge_remaining(sub: &Subscription) -> (Option<f64>, Option<String>) {
+/// 徽章中层百分比：取月窗口已用百分比（无月则取周窗口已用），与圆环「彩弧 = 已用」口径统一。
+fn badge_used_pct(sub: &Subscription) -> (Option<f64>, Option<String>) {
     if let Some(w) = sub.windows.get("monthly") {
         if let Some(u) = w.percent {
-            return (Some((100.0 - u).clamp(0.0, 100.0)), w.reset_at.clone());
+            return (Some(u.clamp(0.0, 100.0)), w.reset_at.clone());
         }
     }
     if let Some(w) = sub.windows.get("weekly") {
         if let Some(u) = w.percent {
-            return (Some((100.0 - u).clamp(0.0, 100.0)), w.reset_at.clone());
+            return (Some(u.clamp(0.0, 100.0)), w.reset_at.clone());
         }
     }
     (None, None)
@@ -249,14 +250,15 @@ fn draw_badge_spec(canvas: &mut Canvas, sub: &Subscription, cx: f32, cy: f32, sp
         }
     }
 
-    let (rem, reset_iso) = badge_remaining(sub);
+    let (used_mid, reset_iso) = badge_used_pct(sub);
     let mut top_text = reset_iso.as_deref().map(short_reset).unwrap_or_default();
     if top_text.is_empty() {
         top_text = match five { Some(v) => format!("{}%", v.round() as i64), None => "--".into() };
     }
-    let mid_text = match rem {
-        Some(r) if r > 0.0 && r < 1.0 => "<1%".to_string(),
-        Some(r) => format!("{}%", r.round() as i64),
+    // 中层显示已用百分比（月已用优先，无月取周已用），与圆环口径一致
+    let mid_text = match used_mid {
+        Some(u) if u > 0.0 && u < 1.0 => "<1%".to_string(),
+        Some(u) => format!("{}%", u.round() as i64),
         None => "--".to_string(),
     };
 
@@ -298,6 +300,24 @@ pub fn render_badge_preview_board(_data: &[Subscription], _fonts: &FontCache) ->
 mod tests {
     use super::*;
     use crate::model::{Balance, BalanceEntry, Win};
+
+    #[test]
+    fn mid_pct_shows_used_not_remaining() {
+        let mut w = std::collections::BTreeMap::new();
+        w.insert("fiveHour".into(), Win { percent: Some(100.0), used: None, limit: None, reset_at: None, status: None });
+        w.insert("monthly".into(), Win { percent: Some(60.6), used: None, limit: None, reset_at: Some("2026-12-28T00:00:00Z".into()), status: None });
+        let kimi = Subscription { id: "k".into(), title: "Kimi".into(), kind: "kimi-coding".into(), ok: true, windows: w, balance: None, source: "api".into(), model: None, notes: Vec::new(), error: None };
+        let (u, reset) = badge_used_pct(&kimi);
+        assert!((u.unwrap() - 60.6).abs() < 1e-9, "monthly used pct expected 60.6, got {:?}", u);
+        assert!(reset.is_some());
+        // 无月窗口时回退到周已用
+        let mut w2 = std::collections::BTreeMap::new();
+        w2.insert("fiveHour".into(), Win { percent: Some(35.0), used: None, limit: None, reset_at: None, status: None });
+        w2.insert("weekly".into(), Win { percent: Some(21.7), used: None, limit: None, reset_at: None, status: None });
+        let od = Subscription { id: "od".into(), title: "OpenDesign".into(), kind: "opendesign-plan".into(), ok: true, windows: w2, balance: None, source: "api".into(), model: None, notes: Vec::new(), error: None };
+        let (u2, _) = badge_used_pct(&od);
+        assert!((u2.unwrap() - 21.7).abs() < 1e-9, "weekly used pct expected 21.7, got {:?}", u2);
+    }
 
     #[test]
     fn only_leftmost_ring_triggers_tip() {
