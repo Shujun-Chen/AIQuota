@@ -20,7 +20,7 @@ rm -rf "$BUILD" "$APP"
 mkdir -p "$BUILD" "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 echo "==> Compiling widget Swift sources (plus shared Providers/Credentials/Formatters/Models)"
-swiftc     -O     -swift-version 5     -sdk "$SDK"     -target "$TARGET"     -module-name AIQuotaWidget     -Xlinker -dead_strip     -l sqlite3     "$ROOT/Sources/Models.swift"     "$ROOT/Sources/Credentials.swift"     "$ROOT/Sources/Formatters.swift"     "$ROOT/Sources/Providers.swift"     "$ROOT"/Widget/BrandIconCatalog.swift     "$ROOT"/Widget/BrandIcon.swift     "$ROOT"/Widget/WidgetModel.swift     "$ROOT"/Widget/TipModel.swift     "$ROOT"/Widget/BadgeStripView.swift     "$ROOT"/Widget/TipCardView.swift     "$ROOT"/Widget/WidgetStore.swift     "$ROOT"/Widget/WidgetApp.swift     "$ROOT"/Widget/WidgetMain.swift     -o "$BUILD/$APP_NAME"
+swiftc     -O     -swift-version 5     -sdk "$SDK"     -target "$TARGET"     -module-name AIQuotaWidget     -Xlinker -dead_strip     -l sqlite3     "$ROOT/Sources/Models.swift"     "$ROOT/Sources/Credentials.swift"     "$ROOT/Sources/Formatters.swift"     "$ROOT/Sources/Providers.swift"     "$ROOT"/Widget/BackdropLuma.swift     "$ROOT"/Widget/BrandIconCatalog.swift     "$ROOT"/Widget/BrandIcon.swift     "$ROOT"/Widget/WidgetModel.swift     "$ROOT"/Widget/TipModel.swift     "$ROOT"/Widget/BadgeStripView.swift     "$ROOT"/Widget/TipCardView.swift     "$ROOT"/Widget/WidgetStore.swift     "$ROOT"/Widget/WidgetApp.swift     "$ROOT"/Widget/WidgetMain.swift     -o "$BUILD/$APP_NAME"
 
 echo "==> Assembling bundle"
 cp "$BUILD/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"

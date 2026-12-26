@@ -45,7 +45,8 @@ final class BadgeStripCanvas {
     // so the manual flip must only be applied when the current context is not already flipped.
     // Applying it unconditionally mirrored the whole badge vertically in the live widget
     // (icon on top, pct/countdown swapped) versus the Windows design.
-    static func draw(_ ctx: CGContext, size: CGSize, subs: [WidgetSubscription]) {
+    static func draw(_ ctx: CGContext, size: CGSize, subs: [WidgetSubscription], backdropLuma: Double? = nil) {
+        let ink = InkPalette.forLuma(backdropLuma ?? BackdropLuma.sample(screen: nil))
         ctx.saveGState()
         if !(NSGraphicsContext.current?.isFlipped ?? false) {
             ctx.translateBy(x: 0, y: size.height)
@@ -59,7 +60,7 @@ final class BadgeStripCanvas {
 
         for (i, sub) in subsBadge.enumerated() {
             let cx = BadgeSpec.badgeCenterX(i)
-            drawBadge(ctx, sub: sub, cx: cx, cy: cy)
+            drawBadge(ctx, sub: sub, cx: cx, cy: cy, ink: ink)
         }
         ctx.restoreGState()
     }
@@ -142,7 +143,7 @@ final class BadgeStripCanvas {
         ctx.restoreGState()
     }
 
-    private static func drawBadge(_ ctx: CGContext, sub: WidgetSubscription, cx: CGFloat, cy: CGFloat) {
+    private static func drawBadge(_ ctx: CGContext, sub: WidgetSubscription, cx: CGFloat, cy: CGFloat, ink: InkPalette) {
         let rMid = BadgeSpec.rOut - BadgeSpec.w / 2
         let w = BadgeSpec.w
         let rIn = rMid - w / 2
@@ -152,7 +153,7 @@ final class BadgeStripCanvas {
                 let start = BadgeSpec.startDeg + CGFloat(i) * (BadgeSpec.sweepDeg / 4)
                 drawArc(ctx, cx: cx, cy: cy, r: rMid, startDeg: start, sweepDeg: BadgeSpec.sweepDeg / 6, width: w, color: NSColor(srgbRed: 232/255, green: 76/255, blue: 60/255, alpha: 210/255).cgColor)
             }
-            drawIcon(ctx, key: sub.icon, cx: cx, cyInk: cy + rMid * 0.67, maxW: BadgeSpec.iconBox, maxH: BadgeSpec.iconBox, color: NSColor(srgbRed: 198/255, green: 205/255, blue: 217/255, alpha: 236/255))
+            drawIcon(ctx, key: sub.icon, cx: cx, cyInk: cy + rMid * 0.67, maxW: BadgeSpec.iconBox, maxH: BadgeSpec.iconBox, color: ink.iconNS)
             return
         }
 
@@ -205,9 +206,9 @@ final class BadgeStripCanvas {
         let topBot = (midBot - hMid) - gap
         let topCY = topBot - hTop * 0.5
 
-        drawInkCentered(ctx, text: topText, fontSize: fTop, bold: false, cx: cx, cyInk: topCY, color: NSColor(srgbRed: 176/255, green: 184/255, blue: 198/255, alpha: 232/255).cgColor)
-        drawInkCentered(ctx, text: midText, fontSize: fMid, bold: true, cx: cx, cyInk: midCY, color: NSColor(srgbRed: 206/255, green: 212/255, blue: 224/255, alpha: 250/255).cgColor)
-        drawIcon(ctx, key: sub.icon, cx: cx, cyInk: iconCY, maxW: BadgeSpec.iconBox, maxH: BadgeSpec.iconBox, color: NSColor(srgbRed: 198/255, green: 205/255, blue: 217/255, alpha: 236/255))
+        drawInkCentered(ctx, text: topText, fontSize: fTop, bold: false, cx: cx, cyInk: topCY, color: ink.topCG)
+        drawInkCentered(ctx, text: midText, fontSize: fMid, bold: true, cx: cx, cyInk: midCY, color: ink.midCG)
+        drawIcon(ctx, key: sub.icon, cx: cx, cyInk: iconCY, maxW: BadgeSpec.iconBox, maxH: BadgeSpec.iconBox, color: ink.iconNS)
     }
 
     static func renderPNG(subs: [WidgetSubscription], to url: URL, scale: CGFloat = 3) throws {
@@ -249,6 +250,10 @@ extension BadgeStripCanvas {
         let od = mkSub("opendesign", [WidgetWindow(key: "fiveHour", label: "5h", used: 20.6, resetsAt: now.addingTimeInterval(3600*6)), WidgetWindow(key: "weekly", label: "周", used: 21.7, resetsAt: now.addingTimeInterval(5*86400))], "")
         let ds = mkSub("deepseek", [], "¥8.42")
         let subs = orderWidgetSubscriptions([ds, od, kimi])
+
+        // Test 0: adaptive ink selection by backdrop luma
+        check(InkPalette.forLuma(0.9).mid.0 == InkPalette.onLight.mid.0 && InkPalette.forLuma(0.9).mid.0 != InkPalette.onDark.mid.0, "light backdrop selects dark ink")
+        check(InkPalette.forLuma(0.2).mid.0 == InkPalette.onDark.mid.0 && InkPalette.forLuma(0.2).mid.0 != InkPalette.onLight.mid.0, "dark backdrop selects light ink")
 
         // Test 1: leftmost ring triggers hover, second ring center and gap do not (Windows only_leftmost_ring_triggers_tip)
         let cy = BadgeSpec.barH / 2.0
@@ -352,7 +357,7 @@ extension BadgeStripCanvas {
             let ctx2 = gctx.cgContext
             ctx2.saveGState()
             ctx2.translateBy(x: pad, y: ch - pad - h)
-            draw(ctx2, size: CGSize(width: w, height: h), subs: [kimi, od])
+            draw(ctx2, size: CGSize(width: w, height: h), subs: [kimi, od], backdropLuma: name == "wallpaper-light" ? 0.9 : 0.2)
             ctx2.restoreGState()
             let label = NSAttributedString(string: "Mac AIQuota 挂件 · 样例圆环预览（仅最左圆环触发悬停）", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor])
             NSGraphicsContext.current?.flushGraphics()
