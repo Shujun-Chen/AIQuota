@@ -70,6 +70,8 @@ const FAINT: [u8; 4] = [132, 141, 172, 255];
 const AMBER: [u8; 4] = [255, 198, 124, 255];
 const HOT: [u8; 4] = [255, 110, 104, 255];
 const WARN: [u8; 4] = [255, 188, 86, 255];
+/// 备注里的失败/错误文案：比普通说明醒目，但不至于刺眼。
+const ERR_INK: [u8; 4] = [255, 134, 126, 255];
 
 /// 订阅官方图标 kind → 主题强调色。
 fn accent_for_kind(kind: &str) -> [u8; 3] {
@@ -229,6 +231,59 @@ fn truncate_ellipsis(font: &LoadedFont, text: &str, max_w: f32) -> String {
     format!("{}…", s)
 }
 
+/// 把一段文字拆成「最小不可拆单元」：
+/// ASCII 单词（连同内部的 . _ - % : / ' = # @）算一个，汉字与中文标点逐字算一个，
+/// 空格跟着前面的单元。这样换行不会把 status 之类的单词从中间劈开。
+fn wrap_units(seg: &str) -> Vec<String> {
+    let mut units: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_word = false;
+    for ch in seg.chars() {
+        if ch.is_whitespace() {
+            // 空格结束当前单词单元（跟在其后，换行时可以整块搬走）
+            if !cur.is_empty() {
+                cur.push(ch);
+                units.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        let is_word = ch.is_ascii_alphanumeric()
+            || matches!(ch, '.' | '_' | '-' | '%' | ':' | '/' | '\'' | '=' | '#' | '@');
+        if is_word {
+            if !cur.is_empty() && !cur_word {
+                units.push(std::mem::take(&mut cur));
+            }
+            cur_word = true;
+            cur.push(ch);
+        } else {
+            // 汉字与中文标点：各自成单元
+            if !cur.is_empty() {
+                units.push(std::mem::take(&mut cur));
+            }
+            cur_word = false;
+            units.push(ch.to_string());
+        }
+    }
+    if !cur.is_empty() {
+        units.push(cur);
+    }
+    units
+}
+
+/// 硬拆一段超宽文本（单个单元本身就超宽时用，例如超长 URL）。
+fn push_hard_wrapped(out: &mut Vec<String>, font: &LoadedFont, s: &str, max_w: f32) -> String {
+    let mut cur = String::new();
+    for ch in s.chars() {
+        let mut cand = cur.clone();
+        cand.push(ch);
+        if measure(font, &cand) > max_w && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        cur.push(ch);
+    }
+    cur
+}
+
 fn wrap_text(font: &LoadedFont, text: &str, max_w: f32, max_lines: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if text.is_empty() || max_lines == 0 {
@@ -246,18 +301,37 @@ fn wrap_text(font: &LoadedFont, text: &str, max_w: f32, max_lines: usize) -> Vec
             continue;
         }
         let mut cur = String::new();
-        for ch in seg.chars() {
+        for unit in wrap_units(seg) {
             let mut cand = cur.clone();
-            cand.push(ch);
-            if measure(font, &cand) <= max_w || cur.is_empty() {
+            cand.push_str(&unit);
+            if measure(font, &cand) <= max_w || cur.trim().is_empty() {
                 cur = cand;
-            } else {
-                out.push(cur);
-                cur = ch.to_string();
+                continue;
+            }
+            // 开括号不能留在行尾：把它带到下一行
+            let mut line = cur.trim_end().to_string();
+            let mut carry = String::new();
+            if let Some(last) = line.chars().last() {
+                if "（《【[".contains(last) {
+                    carry = last.to_string();
+                    line.pop();
+                }
+            }
+            out.push(line);
+            cur = format!("{}{}", carry, unit.trim_start());
+            if measure(font, &cur) > max_w {
+                // 这个单元本身就超宽：按字符硬拆，避免溢出边框
+                let mut tmp: Vec<String> = Vec::new();
+                let rest = push_hard_wrapped(&mut tmp, font, &cur, max_w);
+                if let Some(last) = tmp.pop() {
+                    out.extend(tmp);
+                    cur = last;
+                }
+                let _ = rest;
             }
         }
-        if !cur.is_empty() {
-            out.push(cur);
+        if !cur.trim().is_empty() {
+            out.push(cur.trim_end().to_string());
         }
     }
     if out.len() > max_lines {
@@ -556,7 +630,8 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
             cy += 4.0;
         }
         for ln in lines {
-            draw_baseline(canvas, &fonts.note, x0, cy + 10.5, &ln, MUTED);
+            let ink = if ln.contains("失败") || ln.contains("错误") { ERR_INK } else { MUTED };
+            draw_baseline(canvas, &fonts.note, x0, cy + 10.5, &ln, ink);
             cy += TILE_LINE_H;
         }
     }
@@ -732,16 +807,29 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     }
     let subline = if sub_parts.is_empty() { String::new() } else { format!("今日 Token · {}", sub_parts.join(" · ")) };
 
-    // 网格行高
+    // 网格行：默认两列；最后一行只剩一张卡片时让它独占整行。
+    // 3 个订阅 → 2 张 + 1 张整行（不再半行空着）；4 个订阅 → 规整的 2×2。
+    const GRID_COLS: usize = 2;
     let n_grid = grid_blocks.len();
-    let grid_rows = (n_grid + 1) / 2;
-    let mut row_heights: Vec<f32> = Vec::with_capacity(grid_rows);
-    for r in 0..grid_rows {
-        let i = r * 2;
-        let h1 = tile_height(grid_blocks[i], &fonts, tile_cw);
-        let h2 = if i + 1 < n_grid { tile_height(grid_blocks[i + 1], &fonts, tile_cw) } else { 0.0 };
-        row_heights.push(h1.max(h2).max(70.0));
+    let mut row_items: Vec<Vec<(usize, bool)>> = Vec::new();
+    let mut left = 0usize;
+    while left < n_grid {
+        let count = GRID_COLS.min(n_grid - left);
+        let span = count == 1;
+        row_items.push((left..left + count).map(|i| (i, span)).collect());
+        left += count;
     }
+    // 每行高度取该行卡片高度的最大值；独占整行的按整行宽度算高度
+    let mut row_heights: Vec<f32> = Vec::with_capacity(row_items.len());
+    for items in &row_items {
+        let mut h = 0.0f32;
+        for (i, span) in items {
+            let cw = if *span { inner_w - TILE_PAD_X * 2.0 } else { tile_cw };
+            h = h.max(tile_height(grid_blocks[*i], &fonts, cw));
+        }
+        row_heights.push(h.max(70.0));
+    }
+    let grid_rows = row_items.len();
     let grid_h: f32 = row_heights.iter().sum::<f32>() + if grid_rows > 1 { (grid_rows as f32 - 1.0) * GRID_GAP_Y } else { 0.0 };
     let bal_h: f32 = if balances.is_empty() { 0.0 } else { BAL_GAP_TOP + balances.len() as f32 * BAL_H + (balances.len() as f32 - 1.0) * BAL_GAP_Y };
     let groups = match token_block {
@@ -793,14 +881,17 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     fill_rect(&mut canvas, x0 * FS, cy * FS, inner_w * FS, 1.0 * FS, [255, 255, 255, 26]);
     cy += 1.0 + HEADER_DIV_GAP_BOT;
 
-    // 订阅网格
+    // 订阅网格（独占整行的卡片按整行宽度画）
     if n_grid > 0 {
-        for r in 0..grid_rows {
-            let i = r * 2;
+        for (r, items) in row_items.iter().enumerate() {
             let rh = row_heights[r];
-            draw_tile(&mut canvas, x0, cy, tile_w, rh, grid_blocks[i], &fonts);
-            if i + 1 < n_grid {
-                draw_tile(&mut canvas, x0 + tile_w + GRID_GAP_X, cy, tile_w, rh, grid_blocks[i + 1], &fonts);
+            for (c, (i, span)) in items.iter().enumerate() {
+                let (tx, tw) = if *span {
+                    (x0, inner_w)
+                } else {
+                    (x0 + c as f32 * (tile_w + GRID_GAP_X), tile_w)
+                };
+                draw_tile(&mut canvas, tx, cy, tw, rh, grid_blocks[*i], &fonts);
             }
             cy += rh + if r + 1 < grid_rows { GRID_GAP_Y } else { 0.0 };
         }
