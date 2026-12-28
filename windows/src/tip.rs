@@ -31,7 +31,7 @@ const M_BOTTOM: f32 = 22.0;
 /// 供 main.rs 窗口定位扣除透明投影边距。
 pub const MARGIN_LEFT: i32 = 12;
 pub const MARGIN_BOTTOM: i32 = 22;
-const TW: f32 = CARD_W + M_LEFT + M_RIGHT;
+
 const CARD_R: f32 = 16.0;
 
 const PAD_X: f32 = 20.0;
@@ -56,9 +56,9 @@ const TILE_BAND_H: f32 = 38.0;
 const TILE_EXTRA_H: f32 = 18.0;
 const TILE_LINE_H: f32 = 14.5;
 
-const BAL_GAP_TOP: f32 = 14.0;
-const BAL_H: f32 = 42.0;
-const BAL_GAP_Y: f32 = 8.0;
+// 余额/积分区：单行紧凑条目（无底板、无胶囊），备注另起小字
+const BAL_GAP_TOP: f32 = 12.0;
+const BAL_LINE_H: f32 = 22.0;
 
 const TOK_ITEM_H: f32 = 19.5;
 
@@ -497,6 +497,26 @@ fn draw_soft_shadow(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32)
     }
 }
 
+// ── 额度卡网格的自适应 ──
+
+/// 额度卡的列数：1 张→1 列；2 张→2 列；3 张→3 列（卡片随之加宽）；
+/// 4 张及以上→2 列（2×2 起步）。
+fn grid_cols(n: usize) -> usize {
+    match n {
+        0 | 1 => 1,
+        2 => 2,
+        3 => 3,
+        _ => 2,
+    }
+}
+
+/// 卡片宽度随列数自适应：每列至少 168px 才放得下「标签 + 数值 + 倒计时」。
+fn card_width(cols: usize) -> f32 {
+    const MIN_TILE: f32 = 176.0;
+    let need = cols as f32 * MIN_TILE + (cols as f32 - 1.0) * GRID_GAP_X + PAD_X * 2.0;
+    need.max(CARD_W)
+}
+
 // ── 订阅卡片 ──
 fn tile_lines(blk: &TipBlock, fonts: &Fonts, content_w: f32) -> Vec<String> {
     let mut out = Vec::new();
@@ -548,9 +568,27 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
         draw_brand_icon(canvas, &blk.icon, x0 + 7.0, text_cy - 0.2, 14.0, 14.0, acc_ink, SS_TIP);
         tx = x0 + 20.5;
     }
-    draw_baseline(canvas, &fonts.title, tx, hb, &blk.title, INK);
-    let tw = measure(&fonts.title, &blk.title);
-    if !blk.tag.is_empty() {
+    // 右侧关键数字先占位，标题区还剩多少宽度才知道
+    let right_w = if !blk.subtitle.is_empty() {
+        measure(&fonts.subtitle_s, &blk.subtitle)
+    } else if !blk.headline.is_empty() {
+        measure(&fonts.metric, &blk.headline)
+    } else {
+        0.0
+    };
+    // 窄卡片（3 列布局）里「名称 + 标签 + 数字」可能挤不下：
+    // 先截断名称，再去掉标签，保证标题永远不与右侧数字重叠
+    let limit = (xr - right_w - 8.0 - tx).max(24.0);
+    let mut title = blk.title.clone();
+    let mut tw = measure(&fonts.title, &title);
+    if tw > limit {
+        title = ellipsize(&fonts.title, &title, limit);
+        tw = measure(&fonts.title, &title);
+    }
+    let tag_w = if blk.tag.is_empty() { 0.0 } else { measure(&fonts.tag, &blk.tag) };
+    let show_tag = !blk.tag.is_empty() && tw + 5.5 + tag_w <= limit;
+    draw_baseline(canvas, &fonts.title, tx, hb, &title, INK);
+    if show_tag {
         draw_baseline(canvas, &fonts.tag, tx + tw + 5.5, hb, &blk.tag, FAINT);
     }
     if !blk.subtitle.is_empty() {
@@ -637,33 +675,74 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
     }
 }
 
-// ── 纯余额条 ──
-fn draw_balance_row(canvas: &mut Canvas, x: f32, y: f32, w: f32, blk: &TipBlock, fonts: &Fonts) {
-    fill_rounded_rect(canvas, x * FS, y * FS, w * FS, BAL_H * FS, TILE_R * FS, [255, 255, 255, 9]);
-    stroke_rounded_rect(canvas, x * FS, y * FS, w * FS, BAL_H * FS, TILE_R * FS, 1.0 * FS, [255, 255, 255, 22]);
-    let x0 = x + 14.0;
-    let xr = x + w - 14.0;
-    let acc = accent_for_kind(&blk.icon);
-    let acc_ink = [acc[0], acc[1], acc[2], 255];
-    let center = y + BAL_H * 0.5;
-    let base = center + 4.9;
-    let mut tx = x0;
-    if !blk.icon.is_empty() {
-        draw_brand_icon(canvas, &blk.icon, x0 + 7.5, center - 0.2, 15.0, 15.0, acc_ink, SS_TIP);
-        tx = x0 + 15.0 + 7.0;
+// ── 余额/积分紧凑条目 ──
+//
+// 纯余额订阅（DeepSeek、MiniMax 积分）没必要占一整行大胶囊：
+// 一行小字「图标 + 名称 + 标签 …… 数值」摆完，备注另起小字（错误用红色）。
+
+/// 一行最多摆 3 个条目。
+const BAL_PER_ROW: usize = 3;
+
+/// 条目的备注行：(文本, 颜色)。带上订阅名，条目多时也分得清是谁的。
+fn balance_notes(blk: &TipBlock, fonts: &Fonts, w: f32) -> Vec<(String, [u8; 4])> {
+    let mut out = Vec::new();
+    for ln in tile_lines(blk, fonts, w) {
+        let ink = if ln.contains("失败") || ln.contains("错误") { ERR_INK } else { MUTED };
+        out.push((format!("{}：{}", blk.title, ln), ink));
     }
-    draw_baseline(canvas, &fonts.title, tx, base, &blk.title, INK);
-    let tw = measure(&fonts.title, &blk.title);
-    if !blk.tag.is_empty() {
-        draw_baseline(canvas, &fonts.tag, tx + tw + 5.5, base, &blk.tag, FAINT);
+    out
+}
+
+/// 余额/积分区总高度。
+fn balance_strip_height(balances: &[&TipBlock], fonts: &Fonts, inner_w: f32) -> f32 {
+    let per_row = balances.len().min(BAL_PER_ROW).max(1);
+    let rows = (balances.len() + per_row - 1) / per_row;
+    let mut h = rows as f32 * BAL_LINE_H;
+    for blk in balances {
+        h += balance_notes(blk, fonts, inner_w - 24.0).len() as f32 * TILE_LINE_H;
     }
-    if !blk.subtitle.is_empty() {
-        draw_right_baseline(canvas, &fonts.bal_v, xr, base, &blk.subtitle, INK);
-        let vw = measure(&fonts.bal_v, &blk.subtitle);
-        draw_right_baseline(canvas, &fonts.bal_l, xr - vw - 8.0, base, "余额", MUTED);
-    } else if !blk.headline.is_empty() {
-        draw_right_baseline(canvas, &fonts.metric, xr, base, &blk.headline, status_ink(blk.headline_used));
+    h
+}
+
+/// 画余额/积分紧凑条目，返回占用高度。
+fn draw_balance_strip(canvas: &mut Canvas, x0: f32, y: f32, inner_w: f32, balances: &[&TipBlock], fonts: &Fonts) -> f32 {
+    let per_row = balances.len().min(BAL_PER_ROW).max(1);
+    let rows = (balances.len() + per_row - 1) / per_row;
+    let col_w = inner_w / per_row as f32;
+    for (i, blk) in balances.iter().enumerate() {
+        let row = i / per_row;
+        let c = i % per_row;
+        let cx0 = x0 + c as f32 * col_w;
+        let base = y + 14.0 + row as f32 * BAL_LINE_H;
+        let acc = accent_for_kind(&blk.icon);
+        let acc_ink = [acc[0], acc[1], acc[2], 255];
+        let mut tx = cx0;
+        if !blk.icon.is_empty() {
+            draw_brand_icon(canvas, &blk.icon, cx0 + 6.0, base - 4.2, 12.0, 12.0, acc_ink, SS_TIP);
+            tx = cx0 + 17.5;
+        }
+        draw_baseline(canvas, &fonts.bal_l, tx, base, &blk.title, INK2);
+        let tw = measure(&fonts.bal_l, &blk.title);
+        let mut vx = tx + tw;
+        if !blk.tag.is_empty() {
+            draw_baseline(canvas, &fonts.tag, vx + 4.5, base, &blk.tag, FAINT);
+            vx += 4.5 + measure(&fonts.tag, &blk.tag);
+        }
+        // 数值紧跟在名称后面（而不是右对齐到半列末尾），
+        // 这样每个条目自成一组，短条目不会显得空
+        if !blk.subtitle.is_empty() {
+            draw_baseline(canvas, &fonts.bal_v, vx + 10.0, base, &blk.subtitle, INK);
+        }
     }
+    // 备注：到期提示、窗口取数失败等，小字另起
+    let mut cy = y + rows as f32 * BAL_LINE_H;
+    for blk in balances {
+        for (txt, ink) in balance_notes(blk, fonts, inner_w - 24.0) {
+            draw_baseline(canvas, &fonts.note, x0 + 2.0, cy + 10.5, &txt, ink);
+            cy += TILE_LINE_H;
+        }
+    }
+    cy - y
 }
 
 // ── 今日 Token 明细 ──
@@ -781,16 +860,20 @@ fn draw_token_section(canvas: &mut Canvas, x0: f32, xr: f32, y: f32, inner_w: f3
 /// 画悬停明细卡片，返回含外圈投影透明边距的降采样画布。
 pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     let fonts = Fonts::new(fonts);
-    let inner_w = CARD_W - PAD_X * 2.0;
-    let x0 = M_LEFT + PAD_X;
-    let xr = M_LEFT + CARD_W - PAD_X;
-    let tile_w = (inner_w - GRID_GAP_X) * 0.5;
-    let tile_cw = tile_w - TILE_PAD_X * 2.0;
-
-    // 分区：普通订阅卡片 / 纯余额条 / 今日 Token
+    // 分区：额度卡（网格）/ 余额积分（紧凑条目）/ 今日 Token
     let token_block = model.blocks.iter().find(|b| b.kind == "token");
     let balances: Vec<&TipBlock> = model.blocks.iter().filter(|b| b.kind == "balance").collect();
     let grid_blocks: Vec<&TipBlock> = model.blocks.iter().filter(|b| b.kind != "token" && b.kind != "balance").collect();
+
+    // 卡片宽度随额度卡的列数自适应：列越多卡片越宽
+    // （3 张排一行时必须更宽，否则每列的窗口条放不下）
+    let cols = grid_cols(grid_blocks.len());
+    let card_w = card_width(cols);
+    let inner_w = card_w - PAD_X * 2.0;
+    let x0 = M_LEFT + PAD_X;
+    let xr = M_LEFT + card_w - PAD_X;
+    let tile_w = (inner_w - GRID_GAP_X * (cols as f32 - 1.0)) / cols as f32;
+    let tile_cw = tile_w - TILE_PAD_X * 2.0;
 
     // 头部文字
     let (big_num, big_unit) = match token_block {
@@ -807,15 +890,13 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     }
     let subline = if sub_parts.is_empty() { String::new() } else { format!("今日 Token · {}", sub_parts.join(" · ")) };
 
-    // 网格行：默认两列；最后一行只剩一张卡片时让它独占整行。
-    // 3 个订阅 → 2 张 + 1 张整行（不再半行空着）；4 个订阅 → 规整的 2×2。
-    const GRID_COLS: usize = 2;
+    // 网格分行：列数随额度卡数量自适应；最后一行只剩一张时让它独占整行
     let n_grid = grid_blocks.len();
     let mut row_items: Vec<Vec<(usize, bool)>> = Vec::new();
     let mut left = 0usize;
     while left < n_grid {
-        let count = GRID_COLS.min(n_grid - left);
-        let span = count == 1;
+        let count = cols.min(n_grid - left);
+        let span = count == 1 && cols > 1;
         row_items.push((left..left + count).map(|i| (i, span)).collect());
         left += count;
     }
@@ -831,7 +912,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     }
     let grid_rows = row_items.len();
     let grid_h: f32 = row_heights.iter().sum::<f32>() + if grid_rows > 1 { (grid_rows as f32 - 1.0) * GRID_GAP_Y } else { 0.0 };
-    let bal_h: f32 = if balances.is_empty() { 0.0 } else { BAL_GAP_TOP + balances.len() as f32 * BAL_H + (balances.len() as f32 - 1.0) * BAL_GAP_Y };
+    let bal_h: f32 = if balances.is_empty() { 0.0 } else { BAL_GAP_TOP + balance_strip_height(&balances, &fonts, inner_w) };
     let groups = match token_block {
         Some(tb) => build_groups(tb),
         None => Vec::new(),
@@ -850,11 +931,11 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     let card_bottom = y;
     let card_h = card_bottom - M_TOP;
     let th = (card_bottom + M_BOTTOM).round() as u32;
-    let tw = TW.round() as u32;
+    let tw = (card_w + M_LEFT + M_RIGHT).round() as u32;
 
     let mut canvas = Canvas::new(tw * SS_TIP, th * SS_TIP);
-    draw_soft_shadow(&mut canvas, M_LEFT, M_TOP, CARD_W, card_h, CARD_R);
-    paint_card_bg(&mut canvas, M_LEFT, M_TOP, CARD_W, card_h, CARD_R);
+    draw_soft_shadow(&mut canvas, M_LEFT, M_TOP, card_w, card_h, CARD_R);
+    paint_card_bg(&mut canvas, M_LEFT, M_TOP, card_w, card_h, CARD_R);
 
     // 头部
     let mut cy = M_TOP + PAD_TOP;
@@ -897,13 +978,10 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
         }
     }
 
-    // 余额条
+    // 余额/积分：紧凑条目，一行摆完，不占大胶囊
     if !balances.is_empty() {
         cy += BAL_GAP_TOP;
-        for (i, blk) in balances.iter().enumerate() {
-            draw_balance_row(&mut canvas, x0, cy, inner_w, blk, &fonts);
-            cy += BAL_H + if i + 1 < balances.len() { BAL_GAP_Y } else { 0.0 };
-        }
+        cy += draw_balance_strip(&mut canvas, x0, cy, inner_w, &balances, &fonts);
     }
 
     // 今日 Token 明细
@@ -912,7 +990,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     }
 
     // 外圈描边（1 逻辑像素白色微光）
-    stroke_rounded_rect(&mut canvas, M_LEFT * FS, M_TOP * FS, CARD_W * FS, card_h * FS, CARD_R * FS, 1.0 * FS, [255, 255, 255, 40]);
+    stroke_rounded_rect(&mut canvas, M_LEFT * FS, M_TOP * FS, card_w * FS, card_h * FS, CARD_R * FS, 1.0 * FS, [255, 255, 255, 40]);
 
     downsample(&canvas, tw, th, SS_TIP)
 }
@@ -1040,7 +1118,9 @@ mod tests {
         let fc = FontCache::new();
         let model = sample_model();
         let cv = render_tip(&model, &fc);
-        assert_eq!(cv.w, TW as u32);
+        let grid_n = model.blocks.iter().filter(|b| b.kind == "normal").count();
+        let expect_w = (card_width(grid_cols(grid_n)) + M_LEFT + M_RIGHT).round() as u32;
+        assert_eq!(cv.w, expect_w);
         assert!(cv.h > 300);
         // 四角透明、卡片内部全部不透明
         assert_eq!(cv.get(0, 0)[3], 0);

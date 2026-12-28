@@ -338,7 +338,7 @@ pub fn build_tooltip(data: &[Subscription], error: Option<&str>, last_fetch: Opt
             if !cash_bits.is_empty() {
                 let txt = cash_bits.join(" / ");
                 if block.rows.is_empty() && block.subtitle.is_empty() {
-                    block.subtitle = txt;
+                    block.subtitle = format!("余额 {}", txt);
                 } else {
                     for c in cash_bits {
                         block.rows.push(TipRow {
@@ -358,7 +358,9 @@ pub fn build_tooltip(data: &[Subscription], error: Option<&str>, last_fetch: Opt
                 block.lines.push(msg);
             }
             // 纯余额订阅（无窗口、无备注、只有金额）：改为独立的底部余额条展示
-            if block.rows.is_empty() && block.lines.is_empty() && !block.subtitle.is_empty() && !block.icon.is_empty() {
+            if !block.rows.iter().any(|r| r.fill.is_some()) && !block.subtitle.is_empty() && !block.icon.is_empty() {
+                // 没有额度窗口、只有金额/积分：走卡片底部的紧凑条目，不占大胶囊。
+                // （有错误备注的余额类也归到这里，备注以小字列在条目下方）
                 block.kind = "balance".into();
             }
             model.blocks.push(block);
