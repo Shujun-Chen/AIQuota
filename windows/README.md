@@ -46,6 +46,7 @@ $widget = '...tools\dsh-usage-widget\dsh-usage-widget.exe'
 
 & $widget --list-order                        # 看当前显示次序（圆环条与弹窗一致）
 & $widget --set-order opendesign-go,kimi       # 指定次序（写 id 或 kind 都行）
+& $widget --set-order default                  # 恢复默认次序（按标题首字母）
 & $widget --hide opencode-go                  # 暂停监控某个订阅
 & $widget --show opencode-go                  # 恢复监控
 ```

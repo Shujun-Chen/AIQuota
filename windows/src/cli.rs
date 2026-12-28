@@ -106,29 +106,46 @@ fn list() -> Result<String, String> {
         return Err(e);
     }
     let subs = cfg.get("subscriptions").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    // 用与运行期完全相同的排序逻辑，算出「你实际看到的次序」
-    let mut items: Vec<Subscription> = Vec::new();
-    for s in &subs {
-        if s.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false) {
-            continue;
+    let mut lines: Vec<String> = Vec::new();
+    // 实际取一次数，这样列出来的就是**真实**次序：
+    // 「有没有生效的额度窗口」「是不是纯余额」都只有取到数才知道。
+    let (live, _live_err) = collect::collect_with_config();
+    if !live.is_empty() {
+        let rings = crate::render::badge_subs(&live);
+        lines.push("圆环条（本体，左→右）：".to_string());
+        if rings.is_empty() {
+            lines.push("  （没有可画环的订阅）".to_string());
         }
-        items.push(Subscription {
-            id: s.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            title: s.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            kind: s.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            ..Default::default()
-        });
+        for (i, s) in rings.iter().enumerate() {
+            lines.push(format!("  {}. {}  (id={}, kind={})", i + 1, s.title, s.id, s.kind));
+        }
+        lines.push("悬停卡片（上→下）：".to_string());
+        for (i, s) in live.iter().enumerate() {
+            lines.push(format!("  {}. {}  (id={}, kind={})", i + 1, s.title, s.id, s.kind));
+        }
+    } else {
+        // 取不到数时退回按配置推算
+        let items: Vec<Subscription> = subs
+            .iter()
+            .filter(|s| !s.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false))
+            .map(|s| Subscription {
+                id: s.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                title: s.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                kind: s.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                ..Default::default()
+            })
+            .collect();
+        let order = collect::user_order(&cfg);
+        let effective = collect::order_subscriptions_with(items, &order);
+        lines.push("当前次序（按配置推算；本次取数失败）：".to_string());
+        for (i, s) in effective.iter().enumerate() {
+            lines.push(format!("  {}. {}  (id={}, kind={})", i + 1, s.title, s.id, s.kind));
+        }
     }
     let order = collect::user_order(&cfg);
-    let effective = collect::order_subscriptions_with(items, &order);
-    let mut lines: Vec<String> = Vec::new();
-    lines.push("当前显示次序（圆环条与弹窗一致）：".to_string());
-    for (i, s) in effective.iter().enumerate() {
-        lines.push(format!("  {}. {}  (id={}, kind={})", i + 1, s.title, s.id, s.kind));
-    }
     lines.push(format!(
         "已指定的 order：{}",
-        if order.is_empty() { "（未设置，按标题拼音）".to_string() } else { order.join(" → ") }
+        if order.is_empty() { "（未设置，按标题首字母）".to_string() } else { order.join(" → ") }
     ));
     let hidden: Vec<String> = subs
         .iter()
@@ -138,7 +155,7 @@ fn list() -> Result<String, String> {
     if !hidden.is_empty() {
         lines.push(format!("已隐藏（不取数、不显示、不占环位）：{}", hidden.join(", ")));
     }
-    lines.push("可用命令：--set-order <id1,id2,...>  /  --hide <id>  /  --show <id>  /  --list-order".to_string());
+    lines.push("可用命令：--set-order <id1,id2,...>  /  --set-order default  /  --hide <id>  /  --show <id>  /  --list-order".to_string());
     Ok(lines.join("\n"))
 }
 
@@ -149,6 +166,15 @@ fn set_order(ids: &[String]) -> Result<String, String> {
         return Err(e);
     }
     let subs = cfg.get("subscriptions").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    // 传 default（或留空）表示恢复默认次序：直接删掉 order 键。
+    if ids.is_empty() || (ids.len() == 1 && ids[0].eq_ignore_ascii_case("default")) {
+        let mut cfg = cfg;
+        if let Value::Object(map) = &mut cfg {
+            map.remove("order");
+        }
+        config::save_config(&cfg).map_err(|e| format!("写回失败：{}", e))?;
+        return Ok("已恢复默认次序（按标题首字母，纯余额订阅压到最右）".to_string());
+    }
     let mut resolved: Vec<String> = Vec::new();
     for want in ids {
         let hit = subs.iter().find(|s| {
