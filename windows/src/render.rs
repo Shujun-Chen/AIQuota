@@ -163,39 +163,19 @@ fn fit_font<'a>(fonts: &'a FontCache, spec_px: f32, text: &str, max_w: f32, bold
     }
 }
 
-/// 徽章口径：在所有限额窗口里取「已用百分比最高」的那个，也就是最紧张的窗口。
-///
-/// 圆弧、中层数字、顶层重置倒计时三者统一指向这个窗口，
-/// 避免「弧画 5h、数字写月度」这种自相矛盾的观感。
-/// 同百分比时按 fiveHour > weekly > monthly 取先重置的窗口（更紧迫）。
-const TIGHT_WINDOW_ORDER: [&str; 3] = ["fiveHour", "weekly", "monthly"];
-
-/// 返回 (已用百分比, 重置时间 ISO, 窗口 key)。
-fn badge_tight_window(sub: &Subscription) -> (Option<f64>, Option<String>, &'static str) {
-    let mut best: Option<(f64, Option<String>, &'static str)> = None;
-    for key in TIGHT_WINDOW_ORDER.iter() {
-        if let Some(win) = sub.windows.get(*key) {
-            if let Some(p) = win.percent {
-                let p = p.clamp(0.0, 100.0);
-                if best.as_ref().map(|(bp, _, _)| p > *bp).unwrap_or(true) {
-                    best = Some((p, win.reset_at.clone(), *key));
-                }
-            }
+/// 徽章中层百分比：取月窗口已用百分比（无月则取周窗口已用），与圆环「彩弧 = 已用」口径统一。
+fn badge_used_pct(sub: &Subscription) -> (Option<f64>, Option<String>) {
+    if let Some(w) = sub.windows.get("monthly") {
+        if let Some(u) = w.percent {
+            return (Some(u.clamp(0.0, 100.0)), w.reset_at.clone());
         }
     }
-    match best {
-        Some((p, r, k)) => (Some(p), r, k),
-        None => (None, None, ""),
+    if let Some(w) = sub.windows.get("weekly") {
+        if let Some(u) = w.percent {
+            return (Some(u.clamp(0.0, 100.0)), w.reset_at.clone());
+        }
     }
-}
-
-/// 顶层倒计时前缀：月/周窗口带标签，免得「2h」看不出是哪个窗口的额度。
-fn tight_window_label(key: &str) -> &'static str {
-    match key {
-        "monthly" => "月",
-        "weekly" => "周",
-        _ => "",
-    }
+    (None, None)
 }
 
 fn short_reset(iso: &str) -> String {
@@ -260,28 +240,23 @@ fn draw_badge_spec(canvas: &mut Canvas, sub: &Subscription, cx: f32, cy: f32, sp
     }
 
     stroke_arc(canvas, cx * fs, cy * fs, r_mid * fs, GAUGE_START_DEG, GAUGE_SWEEP_DEG, w * fs, TRACK_INK);
-    // 圆弧与中层数字同源：都取「最紧张的窗口」的已用百分比，弧与数字永远一致。
-    let (tight_pct, tight_reset, tight_key) = badge_tight_window(sub);
-    if let Some(u) = tight_pct {
-        if u >= 1.2 {
-            let sweep = (u / 100.0 * GAUGE_SWEEP_DEG as f64) as f32;
-            let c = badge_status_color(u);
+    let five = sub.windows.get("fiveHour").and_then(|w| w.percent);
+    if let Some(u5) = five {
+        let u5c = u5.clamp(0.0, 100.0);
+        if u5c >= 1.2 {
+            let sweep = (u5c / 100.0 * GAUGE_SWEEP_DEG as f64) as f32;
+            let c = badge_status_color(u5c);
             stroke_arc(canvas, cx * fs, cy * fs, r_mid * fs, GAUGE_START_DEG, sweep, w * fs, [c[0], c[1], c[2], 238]);
         }
     }
 
-    // 顶层：该窗口的重置倒计时；月/周带标签，避免「2h」看不出是哪个窗口。
-    let mut top_text = String::new();
-    if let Some(iso) = tight_reset.as_deref() {
-        let hint = short_reset(iso);
-        if !hint.is_empty() {
-            top_text = format!("{}{}", tight_window_label(tight_key), hint);
-        }
-    }
+    let (used_mid, reset_iso) = badge_used_pct(sub);
+    let mut top_text = reset_iso.as_deref().map(short_reset).unwrap_or_default();
     if top_text.is_empty() {
-        top_text = "--".to_string();
+        top_text = match five { Some(v) => format!("{}%", v.round() as i64), None => "--".into() };
     }
-    let mid_text = match tight_pct {
+    // 中层显示已用百分比（月已用优先，无月取周已用），与圆环口径一致
+    let mid_text = match used_mid {
         Some(u) if u > 0.0 && u < 1.0 => "<1%".to_string(),
         Some(u) => format!("{}%", u.round() as i64),
         None => "--".to_string(),
@@ -327,46 +302,21 @@ mod tests {
     use crate::model::{Balance, BalanceEntry, Win};
 
     #[test]
-    fn tight_window_picks_max_used_pct() {
-        let mk = |id: &str, kind: &str, pairs: Vec<(&str, f64, Option<&str>)>| {
-            let mut w = std::collections::BTreeMap::new();
-            for (k, p, r) in pairs {
-                w.insert(k.to_string(), Win { percent: Some(p), used: None, limit: None, reset_at: r.map(|s| s.to_string()), status: None });
-            }
-            Subscription { id: id.into(), title: id.into(), kind: kind.into(), ok: true, windows: w, balance: None, source: "api".into(), model: None, notes: Vec::new(), error: None }
-        };
-        // OpenCode：5h 3% / weekly 6% / monthly 97% → 取月（percent 是已用，不是剩余）
-        let oc = mk("opencode", "opencode", vec![
-            ("fiveHour", 3.0, Some("2026-12-28T10:04:34Z")),
-            ("weekly", 6.0, Some("2027-01-04T00:00:00Z")),
-            ("monthly", 97.0, Some("2027-01-03T01:55:59Z")),
-        ]);
-        let (p, reset, key) = badge_tight_window(&oc);
-        assert_eq!(p, Some(97.0), "应取已用最高的月窗口");
-        assert_eq!(key, "monthly");
+    fn mid_pct_shows_used_not_remaining() {
+        let mut w = std::collections::BTreeMap::new();
+        w.insert("fiveHour".into(), Win { percent: Some(100.0), used: None, limit: None, reset_at: None, status: None });
+        w.insert("monthly".into(), Win { percent: Some(60.6), used: None, limit: None, reset_at: Some("2026-12-28T00:00:00Z".into()), status: None });
+        let kimi = Subscription { id: "k".into(), title: "Kimi".into(), kind: "kimi-coding".into(), ok: true, windows: w, balance: None, source: "api".into(), model: None, notes: Vec::new(), error: None };
+        let (u, reset) = badge_used_pct(&kimi);
+        assert!((u.unwrap() - 60.6).abs() < 1e-9, "monthly used pct expected 60.6, got {:?}", u);
         assert!(reset.is_some());
-        // Kimi：5h 0% / monthly 100% → 取月
-        let kimi = mk("kimi", "kimi-coding", vec![
-            ("fiveHour", 0.0, Some("2026-12-28T10:34:34Z")),
-            ("monthly", 100.0, Some("2026-12-28T08:35:23Z")),
-        ]);
-        assert_eq!(badge_tight_window(&kimi).0, Some(100.0));
-        assert_eq!(badge_tight_window(&kimi).2, "monthly");
-        // OpenDesign：5h 27.9% / weekly 69.9% → 取周
-        let od = mk("opendesign-plan", "opendesign-plan", vec![
-            ("fiveHour", 27.874, Some("2026-12-28T06:45:45Z")),
-            ("weekly", 69.936, Some("2026-12-29T07:45:45Z")),
-        ]);
-        let (p2, _, key2) = badge_tight_window(&od);
-        assert!((p2.unwrap() - 69.936).abs() < 1e-9);
-        assert_eq!(key2, "weekly");
-        // 同百分比时取先重置的短窗口（5h > weekly > monthly）
-        let tie = mk("tie", "kimi-coding", vec![("fiveHour", 50.0, None), ("monthly", 50.0, None)]);
-        assert_eq!(badge_tight_window(&tie).2, "fiveHour");
-        // 顶层标签：月/周带前缀，5h 不带
-        assert_eq!(tight_window_label("monthly"), "月");
-        assert_eq!(tight_window_label("weekly"), "周");
-        assert_eq!(tight_window_label("fiveHour"), "");
+        // 无月窗口时回退到周已用
+        let mut w2 = std::collections::BTreeMap::new();
+        w2.insert("fiveHour".into(), Win { percent: Some(35.0), used: None, limit: None, reset_at: None, status: None });
+        w2.insert("weekly".into(), Win { percent: Some(21.7), used: None, limit: None, reset_at: None, status: None });
+        let od = Subscription { id: "od".into(), title: "OpenDesign".into(), kind: "opendesign-plan".into(), ok: true, windows: w2, balance: None, source: "api".into(), model: None, notes: Vec::new(), error: None };
+        let (u2, _) = badge_used_pct(&od);
+        assert!((u2.unwrap() - 21.7).abs() < 1e-9, "weekly used pct expected 21.7, got {:?}", u2);
     }
 
     #[test]
