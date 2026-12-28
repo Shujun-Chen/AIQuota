@@ -39,9 +39,10 @@ const DEEPSEEK_PATHS: &[&str] = &[
 ];
 
 const OPENCODE_PATHS: &[&str] = &[
-    // 官方 https://opencode.ai/brand 图标：外框 240x300，内芯 60,120..180,240
-    "M180 240H60V120H180V240Z",
-    "M180 60H60V240H180V60ZM240 300H0V0H240V300Z",
+    // 官方 https://opencode.ai/favicon.svg（viewBox 0 0 512 512）原样 path：
+    // 外框 + 内芯镂空（evenodd），下方小方块为官方深灰内芯，单色绘制时同色填充。
+    "M384 416H128V96H384V416ZM320 160H192V352H320V160Z",
+    "M320 224V352H192V224H320Z",
 ];
 
 fn def_for(kind: &str) -> IconDef {
@@ -50,8 +51,8 @@ fn def_for(kind: &str) -> IconDef {
         "opendesign-plan" => IconDef { view: (0.0, 0.0, 515.691, 515.691), even_odd: true, paths: OPENDESIGN_PATHS },
         "minimax-credits" => IconDef { view: (0.0, 0.0, 24.0, 24.0), even_odd: false, paths: MINIMAX_PATHS },
         "deepseek-balance" => IconDef { view: (0.0, 0.0, 24.0, 24.0), even_odd: false, paths: DEEPSEEK_PATHS },
-        "opencode" => IconDef { view: (0.0, 0.0, 240.0, 300.0), even_odd: true, paths: OPENCODE_PATHS },
-        _ => IconDef { view: (0.0, 0.0, 240.0, 300.0), even_odd: true, paths: OPENCODE_PATHS },
+        "opencode" => IconDef { view: (0.0, 0.0, 512.0, 512.0), even_odd: true, paths: OPENCODE_PATHS },
+        _ => IconDef { view: (0.0, 0.0, 512.0, 512.0), even_odd: true, paths: OPENCODE_PATHS },
     }
 }
 

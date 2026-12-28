@@ -154,6 +154,7 @@ fn main() {
         mm_util::log_line(&format!("DUMP-TIP {} {}x{} renderMs={}", path, tip_canvas.w, tip_canvas.h, render_ms));
         return;
     }
+
     // 离屏预览新版徽章圆环三方案（不开窗口、不动光标、不影响线上进程）
     if let Some(pos) = args.iter().position(|a| a == "--dump-ring-preview") {
         if let Some(path) = args.get(pos + 1) {
@@ -255,6 +256,16 @@ fn run_app() {
                         .unwrap_or_default();
                     tokens::collect_daily_tokens(&auth_dirs)
                 };
+                // 记一行 Token 统计，便于从日志确认「今日 Token」是否持续增长
+                if let Some(t) = &toks {
+                    mm_util::log_line(&format!(
+                        "TOKEN total={} groups={}",
+                        t.total,
+                        t.groups.len()
+                    ));
+                } else {
+                    mm_util::log_line("TOKEN total=0 groups=0");
+                }
                 if tok_tx.send(TokenUpdate { tokens: toks }).is_err() {
                     break;
                 }

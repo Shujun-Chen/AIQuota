@@ -34,6 +34,10 @@ fn parse_opencode(body: &Value) -> BTreeMap<String, Win> {
             Some(s) => s,
             None => continue,
         };
+        // usage.percent 是**已用**百分比（官方文档："how much of your usage limits you've used"；
+        // 同作者 macOS 版 AIQuota 亦按 used 解读，remaining = 100 - used）。
+        // 交叉验证：weekly(7天) 已用 6% ⊂ monthly(30天) 已用 97%，数学自洽；
+        // 若反过来当成剩余，则 7 天用量(94%) > 30 天用量(3%)，数学上不成立。
         let mut pct = num_field(src, &["percent", "usagePercent"]);
         let reset = str_field(src, &["resetsAt", "resetAt"]);
         let status = str_field(src, &["status"]).map(|s| s.to_lowercase());
@@ -382,4 +386,22 @@ pub fn fetch_opendesign(section: &Value) -> Result<Fetched, FetchError> {
         model: None,
         notes: Vec::new(),
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opencode_percent_is_used_as_is() {
+        // 官方 usage.percent 是**已用**百分比：weekly(7天) 6% ⊂ monthly(30天) 97%，自洽。
+        // 反过来解读（当成剩余）会导致 7 天用量 > 30 天用量，数学上不成立。
+        let body: serde_json::Value = serde_json::from_str(
+            r#"{"usage":{"monthly":{"percent":97,"resetsAt":"2027-01-03T01:55:59.000Z","status":"ok"},"rolling":{"percent":2,"resetsAt":"2026-12-28T10:04:34.000Z","status":"ok"},"weekly":{"percent":6,"resetsAt":"2027-01-04T00:00:00.000Z","status":"ok"}}}"#,
+        )
+        .unwrap();
+        let wins = parse_opencode(&body);
+        assert_eq!(wins.get("fiveHour").and_then(|w| w.percent), Some(2.0));
+        assert_eq!(wins.get("weekly").and_then(|w| w.percent), Some(6.0));
+        assert_eq!(wins.get("monthly").and_then(|w| w.percent), Some(97.0));
+    }
 }
