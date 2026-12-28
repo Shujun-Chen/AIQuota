@@ -98,6 +98,35 @@ fn is_balance_only_kind(sub: &Subscription) -> bool {
     crate::render::BALANCE_ONLY_KINDS.contains(&sub.kind.as_str())
 }
 
+/// 用户在 config.json 的 "order" 里指定的订阅次序（可以写 id 或 kind）。
+/// 空表示没设置，走默认的标题拼音排序。
+pub fn user_order(cfg: &Value) -> Vec<String> {
+    cfg.get("order")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 按用户指定次序排序：列出来的按列表顺序在前，没列出的按默认规则排在后面。
+/// 圆环条与弹窗共用这一个顺序，所以两边永远一致。
+pub fn order_subscriptions_with(mut data: Vec<Subscription>, order: &[String]) -> Vec<Subscription> {
+    if order.is_empty() {
+        return order_subscriptions(data);
+    }
+    data.sort_by(|a, b| {
+        let ka = order.iter().position(|o| o == &a.id || o == &a.kind).unwrap_or(usize::MAX);
+        let kb = order.iter().position(|o| o == &b.id || o == &b.kind).unwrap_or(usize::MAX);
+        ka.cmp(&kb).then_with(|| sort_key(&a.title).cmp(&sort_key(&b.title)))
+    });
+    data
+}
+
 /// 排序：纯余额订阅压到最右，位置不跟成败变。
 pub fn order_subscriptions(mut data: Vec<Subscription>) -> Vec<Subscription> {
     let mut rings: Vec<Subscription> = Vec::new();
@@ -202,6 +231,7 @@ pub fn collect(cfg: &Value) -> Vec<Subscription> {
     if subs.is_empty() {
         return Vec::new();
     }
+    let order = user_order(&cfg);
     let cfg = Arc::new(cfg.clone());
     let handles: Vec<_> = subs
         .iter()
@@ -217,7 +247,7 @@ pub fn collect(cfg: &Value) -> Vec<Subscription> {
             out.push(s);
         }
     }
-    order_subscriptions(out)
+    order_subscriptions_with(out, &order)
 }
 
 /// 读取配置并抓取（供后台线程使用）。

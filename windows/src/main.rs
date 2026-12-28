@@ -8,6 +8,7 @@
 
 mod backdrop;
 mod canvas;
+mod cli;
 mod collect;
 mod config;
 mod dpapi;
@@ -94,6 +95,11 @@ fn release_single_instance(h: Option<windows::Win32::Foundation::HANDLE>) {
 fn main() {
     // 调试开关：--dump-body <bmp路径> 取数一次后导出本体图并退出。
     let args: Vec<String> = std::env::args().collect();
+    // 配置维护子命令（--list-order / --set-order / --hide / --show）：
+    // 只读写 config.json，不建窗口、不取数，不影响线上进程与点击穿透。
+    if let Some(code) = cli::run(&args) {
+        std::process::exit(code);
+    }
     let dump_body = args
         .windows(2)
         .find(|w| w[0] == "--dump-body")

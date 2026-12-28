@@ -6,9 +6,10 @@
 
 ## 功能概览
 
-- **本体徽章**：每个带 5 小时窗口的订阅画一枚 38px 开口圆环（外弧 = 5h 已用百分比），内部上中下三层分别是窗口重置倒计时、月/周剩余百分比和官方单色品牌图标；内底完全透明。
+- **本体徽章**：每个带 5 小时窗口的订阅画一枚 38px 开口圆环（外弧 = 5h 已用百分比），内部上中下三层分别是窗口重置倒计时、月/周已用百分比和官方单色品牌图标；内底完全透明。
 - **悬停卡片**：只在最左侧徽章圆环热区触发；深色渐变玻璃卡片展示今日 Token 总量、按订阅分组的窗口彩条与倒计时、积分/余额、以及按调用端分组的 Token 明细。
 - **监控对象**：Kimi、MiniMax、OpenCode、OpenDesign、DeepSeek；配置里支持 `hidden: true` 临时隐藏订阅而不删除配置段。
+- **次序可自定**：圆环条与弹窗共用同一份显示次序，默认按标题首字母，可用 `order` 配置项或命令行子命令调整。
 - **凭据安全**：`apiKey`、`accessToken`、`refreshToken`、`cookie`、`controlKey` 等敏感字段使用 Windows DPAPI 加密（`dpapi:v1:` 前缀），源码中不包含任何密钥。
 
 ## 构建
@@ -34,6 +35,41 @@ cargo test --release
   - `--dump-tip <out.bmp>`：导出完整的悬停详情卡片及同名 `.json` 模型；
   - `--dump-body <out.bmp>`：导出本体徽章条；
   - `--mem-check`：分阶段输出内存占用日志后退出。
+
+## 调整显示次序与暂停/恢复订阅
+
+这几个子命令**只读写 `config.json`**：不创建窗口、不取数、不移动鼠标，所以挂件的点击穿透
+（`WS_EX_TRANSPARENT`）与悬停命中判定完全不受影响。
+
+```powershell
+$widget = '...tools\dsh-usage-widget\dsh-usage-widget.exe'
+
+& $widget --list-order                        # 看当前显示次序（圆环条与弹窗一致）
+& $widget --set-order opendesign-go,kimi       # 指定次序（写 id 或 kind 都行）
+& $widget --hide opencode-go                  # 暂停监控某个订阅
+& $widget --show opencode-go                  # 恢复监控
+```
+
+- **次序共用**：`order_subscriptions_with()` 在取数完成后排一次序，渲染层照着画，
+  所以本体上的环顺序与悬停卡片里的块顺序永远一致。默认次序是「纯余额订阅压到最右，
+  其余按标题逐位首字母升序」；配了 `order` 就以 `order` 为准，没列出的按默认规则排在后面。
+- **`--hide` 可逆**：只在该订阅项上写 `hidden: true`，配置段与凭据原样保留，
+  随时 `--show` 恢复。`hidden` 的订阅不取数、不显示、不占环位。
+- 用 PowerShell 的调用运算符 `&` 运行才有控制台输出（`Start-Process` 看不到，但同样会写进
+  `widget-rust.log`）；程序自己读—改—写，凭据始终以 DPAPI 密文落盘，不用手改 JSON。
+- 写入是原子的（临时文件 + rename）；配置读不出来时直接报错，不会用空配置覆盖原文件。
+- 每轮取数都会重新读 `config.json`，改完下一轮（约 60 秒内）生效，不用重启。
+
+等价的 JSON 写法：
+
+```json
+{
+  "order": ["opendesign-go", "kimi"],
+  "subscriptions": [
+    { "id": "opencode-go", "title": "OpenCode", "kind": "opencode", "hidden": true }
+  ]
+}
+```
 
 ## 数据来源
 
