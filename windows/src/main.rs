@@ -43,8 +43,19 @@ struct Pending {
     err: Option<String>,
     stamp: i64,
     ms: u64,
+    /// 本轮取数的**发起**时刻。用于丢弃迟到的旧结果（看门狗重启后可能有旧线程才返回）。
+    started: i64,
+}
+
+/// 今日 Token 统计的独立更新（与 HTTP 取数解耦）。
+struct TokenUpdate {
     tokens: Option<TokenStats>,
 }
+
+/// 今日 Token 统计线程的刷新间隔（毫秒）。
+const TOKEN_REFRESH_MS: u64 = 60_000;
+/// 单轮取数超过该时长视为卡死（毫秒）。HTTP 已有 20 秒总超时，这里是兜底。
+const FETCH_STUCK_MS: u64 = 150_000;
 
 /// 单实例互斥体（Local\ 作用域，当前会话内唯一）。
 fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
@@ -228,6 +239,29 @@ fn run_app() {
 
     let (tx, rx): (Sender<Pending>, Receiver<Pending>) = std::sync::mpsc::channel();
     let pending: Arc<Mutex<Option<Pending>>> = Arc::new(Mutex::new(None));
+    // 今日 Token 统计走独立线程：HTTP 某个接口卡住时，Token 仍能照常刷新。
+    let (tok_tx, tok_rx): (Sender<TokenUpdate>, Receiver<TokenUpdate>) = std::sync::mpsc::channel();
+    {
+        let tok_tx = tok_tx.clone();
+        std::thread::spawn(move || {
+            loop {
+                let toks = {
+                    let (cfg, _) = config::load_config_safe();
+                    let auth_dirs: Vec<String> = cfg
+                        .get("minimax")
+                        .and_then(|m| m.get("authDirs"))
+                        .and_then(|a| a.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                        .unwrap_or_default();
+                    tokens::collect_daily_tokens(&auth_dirs)
+                };
+                if tok_tx.send(TokenUpdate { tokens: toks }).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(TOKEN_REFRESH_MS));
+            }
+        });
+    }
 
     let mut data: Vec<Subscription> = Vec::new();
     let mut last_error: Option<String> = None;
@@ -238,6 +272,8 @@ fn run_app() {
     let mut tip_visible = false;
     let mut fg_hwnd = screen::foreground_window();
     let mut fetching = false;
+    // 当前这轮取数的发起时刻（看门狗 + 丢弃陈旧结果）
+    let mut fetch_started_ms: Option<i64> = None;
     let mut rect = (wa.0, wa.1, wa.0 + 100, wa.1 + render::BADGE_SPECS[render::ACTIVE_SPEC].bar_h as i32);
 
     // 首帧：先按默认位置采样一次壁纸亮度，位置确定后会在下次取数时重采。
@@ -262,22 +298,31 @@ fn run_app() {
 
         // 消费后台结果
         if let Ok(p) = rx.try_recv() {
-            data = p.data;
-            last_error = p.err;
-            last_fetch = Some(p.stamp);
-            refresh_ms = p.ms;
-            tokens = p.tokens;
-            *pending.lock().unwrap() = None;
-            fetching = false;
-            // 壁纸亮度：每次取数后重采（壁纸可能换了），采不到就沿用上一次结果，
-            // 避免一次偶发失败导致配色跳变。与 Python 版口径一致。
-            let band = backdrop::sample_band(rect, wa);
-            if let Some(v) = backdrop::sample_luma(band) {
-                luma = Some(v);
-            }
-            render_now(&mut widget, &data, &last_error, luma, &fonts, wa, &mut rect);
-            if tip_visible {
-                refresh_tip(&mut tip, &data, &last_error, last_fetch, &tokens, &fonts, wa, rect);
+            // 看门狗重启取数后，可能有更早发起但更晚返回的旧结果，直接丢弃
+            let stale = match fetch_started_ms {
+                Some(prev_started) => p.started < prev_started,
+                None => false,
+            };
+            if stale {
+                mm_util::log_line(&format!("FETCH-STALE started={} ignored", p.started));
+            } else {
+                fetch_started_ms = Some(p.started);
+                data = p.data;
+                last_error = p.err;
+                last_fetch = Some(p.stamp);
+                refresh_ms = p.ms;
+                *pending.lock().unwrap() = None;
+                fetching = false;
+                // 壁纸亮度：每次取数后重采（壁纸可能换了），采不到就沿用上一次结果，
+                // 避免一次偶发失败导致配色跳变。与 Python 版口径一致。
+                let band = backdrop::sample_band(rect, wa);
+                if let Some(v) = backdrop::sample_luma(band) {
+                    luma = Some(v);
+                }
+                render_now(&mut widget, &data, &last_error, luma, &fonts, wa, &mut rect);
+                if tip_visible {
+                    refresh_tip(&mut tip, &data, &last_error, last_fetch, &tokens, &fonts, wa, rect);
+                }
             }
         }
 
@@ -285,6 +330,8 @@ fn run_app() {
         if !fetching && last_attempt.elapsed() >= Duration::from_millis(refresh_ms) {
             fetching = true;
             last_attempt = Instant::now();
+            let started = mm_util::now_ms();
+            fetch_started_ms = Some(started);
             let tx = tx.clone();
             std::thread::spawn(move || {
                 let (d, err) = collect::collect_with_config();
@@ -293,16 +340,6 @@ fn run_app() {
                 } else {
                     mm_util::log_line(&format!("FETCH-OK subs={}", d.len()));
                 }
-                let toks = {
-                    let (cfg, _) = config::load_config_safe();
-                    let auth_dirs: Vec<String> = cfg
-                        .get("minimax")
-                        .and_then(|m| m.get("authDirs"))
-                        .and_then(|a| a.as_array())
-                        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-                        .unwrap_or_default();
-                    tokens::collect_daily_tokens(&auth_dirs)
-                };
                 let ms = {
                     let (cfg, _) = config::load_config_safe();
                     config::refresh_ms(&cfg)
@@ -312,9 +349,28 @@ fn run_app() {
                     err,
                     stamp: mm_util::now_ms(),
                     ms,
-                    tokens: toks,
+                    started,
                 });
             });
+        }
+
+        // 取数看门狗：万一还有卡死的路径（例如本地文件系统阻塞），
+        // 超过阈值就放弃等待、允许下一轮重新发起，避免卡片永久不再更新。
+        if fetching {
+            if let Some(s) = fetch_started_ms {
+                if mm_util::now_ms() - s > FETCH_STUCK_MS as i64 {
+                    mm_util::log_line(&format!("FETCH-STUCK started={} restarting", s));
+                    fetching = false;
+                }
+            }
+        }
+
+        // 消费 Token 统计更新（独立线程，不受 HTTP 卡住影响）
+        if let Ok(tu) = tok_rx.try_recv() {
+            tokens = tu.tokens;
+            if tip_visible {
+                refresh_tip(&mut tip, &data, &last_error, last_fetch, &tokens, &fonts, wa, rect);
+            }
         }
 
         // 悬停判定

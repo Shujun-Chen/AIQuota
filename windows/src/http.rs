@@ -3,6 +3,25 @@
 //! 与 Python 版 usage_widget.py 行为一致：错误消息为中文固定文案。
 
 use serde_json::Value;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+/// 取数专用 Agent：连接 8 秒、读取 15 秒、整体 20 秒。
+///
+/// 历史坑：之前用的是 ureq 的全局便捷函数，没有任何超时。
+/// 某个接口半开连接（对端不回 FIN/RST）时 socket 会一直挂着，
+/// 取数线程被永久阻塞，卡片（含今日 Token 统计）从此停止刷新。
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(8))
+            .timeout_read(Duration::from_secs(15))
+            .timeout_write(Duration::from_secs(8))
+            .timeout(Duration::from_secs(20))
+            .build()
+    })
+}
 
 /// 取数错误（中文文案，直接进卡片）。
 #[derive(Debug, Clone)]
@@ -74,13 +93,16 @@ pub fn str_field(obj: &Value, keys: &[&str]) -> Option<String> {
 /// 发一个 HTTP 请求并解析 JSON。
 ///
 /// - 非 2xx → 返回带状态码的错误（调用方据此区分 401/403）。
-/// - 超时 15 秒。
+/// - 超时 20 秒（整体），另加连接 8 秒 / 读取 15 秒。
 pub fn http_json(url: &str, headers: &[(&str, &str)], method: &str, body: Option<&str>) -> Result<Value, FetchError> {
+    let ag = agent();
     let mut req = match method.to_ascii_uppercase().as_str() {
-        "POST" => ureq::post(url),
-        "PUT" => ureq::put(url),
-        _ => ureq::get(url),
+        "POST" => ag.post(url),
+        "PUT" => ag.put(url),
+        _ => ag.get(url),
     };
+    // 请求级总超时（覆盖响应体读取），防止服务端迟迟不结束响应时永久挂起
+    req = req.timeout(Duration::from_secs(20));
     req = req.set("accept", "application/json");
     req = req.set("user-agent", "DSH-Usage-Widget/2.0");
     for (k, v) in headers {
@@ -102,7 +124,19 @@ pub fn http_json(url: &str, headers: &[(&str, &str)], method: &str, body: Option
             Err(FetchError(format!("HTTP {}", code)))
         }
         Err(ureq::Error::Transport(t)) => {
-            Err(FetchError(format!("网络请求失败（{}）", t.kind())))
+            // 超时单独给中文文案，悬停卡片里更易读。
+            // ureq 的 ErrorKind 没有专门的超时变体，超时表现为 Io + io::ErrorKind::TimedOut。
+            let timed_out = matches!(
+                t.kind(),
+                ureq::ErrorKind::Io | ureq::ErrorKind::ConnectionFailed
+            ) && (t.to_string().contains("timed out")
+                || t.to_string().contains("timeout")
+                || t.to_string().contains("os error 10060"));
+            if timed_out {
+                Err(FetchError("网络请求超时".into()))
+            } else {
+                Err(FetchError(format!("网络请求失败（{}）", t.kind())))
+            }
         }
     }
 }
