@@ -360,7 +360,8 @@ fn reset_display(note: &str, tight: bool) -> String {
         return note.to_string();
     }
     if tight {
-        format!("{}后重置", note)
+        // 窄列（三档并排）里「后重置」放不下，只留倒计时本身
+        note.to_string()
     } else {
         format!("{} 后重置", note)
     }
@@ -580,14 +581,22 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
     // 先截断名称，再去掉标签，保证标题永远不与右侧数字重叠
     let limit = (xr - right_w - 8.0 - tx).max(24.0);
     let mut title = blk.title.clone();
+    let mut title_font = &fonts.title;
     let mut tw = measure(&fonts.title, &title);
     if tw > limit {
-        title = ellipsize(&fonts.title, &title, limit);
-        tw = measure(&fonts.title, &title);
+        // 窄卡（三列布局）里标题先降一级字号，还放不下才截断
+        let small = measure(&fonts.subtitle_s, &title);
+        if small <= limit {
+            title_font = &fonts.subtitle_s;
+            tw = small;
+        } else {
+            title = ellipsize(&fonts.title, &title, limit);
+            tw = measure(&fonts.title, &title);
+        }
     }
     let tag_w = if blk.tag.is_empty() { 0.0 } else { measure(&fonts.tag, &blk.tag) };
     let show_tag = !blk.tag.is_empty() && tw + 5.5 + tag_w <= limit;
-    draw_baseline(canvas, &fonts.title, tx, hb, &title, INK);
+    draw_baseline(canvas, title_font, tx, hb, &title, INK);
     if show_tag {
         draw_baseline(canvas, &fonts.tag, tx + tw + 5.5, hb, &blk.tag, FAINT);
     }
@@ -730,8 +739,17 @@ fn draw_balance_strip(canvas: &mut Canvas, x0: f32, y: f32, inner_w: f32, balanc
         }
         // 数值紧跟在名称后面（而不是右对齐到半列末尾），
         // 这样每个条目自成一组，短条目不会显得空
-        if !blk.subtitle.is_empty() {
-            draw_baseline(canvas, &fonts.bal_v, vx + 10.0, base, &blk.subtitle, INK);
+        let mut val = blk.subtitle.clone();
+        for row in blk.rows.iter().filter(|r| r.fill.is_none()) {
+            if !val.is_empty() {
+                val.push_str(" · ");
+            }
+            val.push_str(&row.label);
+            val.push(' ');
+            val.push_str(&row.value);
+        }
+        if !val.is_empty() {
+            draw_baseline(canvas, &fonts.bal_v, vx + 10.0, base, &val, INK);
         }
     }
     // 备注：到期提示、窗口取数失败等，小字另起
