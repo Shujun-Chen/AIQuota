@@ -130,9 +130,6 @@ pub struct TipBlock {
     /// 块类型：normal（订阅，默认）/ balance（纯余额）/ token（今日 Token）。
     #[serde(default)]
     pub kind: String,
-    /// 标题旁的灰字标签（如 Coding / Go / API），空字符串不显示。
-    #[serde(default)]
-    pub tag: String,
     /// 标题右侧的次级文本（如「余额 ¥8.42」），弱化显示。
     #[serde(default)]
     pub subtitle: String,

@@ -168,17 +168,6 @@ fn window_label(key: &str) -> String {
     key.to_string()
 }
 
-/// 订阅 kind → 标题旁的小标签（计划/类型），空字符串表示不显示。
-fn tag_for_kind(kind: &str) -> &'static str {
-    match kind {
-        "kimi-coding" => "Coding",
-        "opendesign-plan" => "Go",
-        "opencode" => "Go",
-        "deepseek-balance" => "API",
-        _ => "",
-    }
-}
-
 /// 订阅 kind → 官方图标 kind（与本体徽章一致）。
 fn icon_for_kind(kind: &str) -> &'static str {
     match kind {
@@ -257,7 +246,6 @@ pub fn build_tooltip(data: &[Subscription], error: Option<&str>, last_fetch: Opt
                 title: sub.title.clone(),
                 icon: icon_for_kind(&sub.kind).to_string(),
                 kind: "normal".into(),
-                tag: tag_for_kind(&sub.kind).to_string(),
                 subtitle: String::new(),
                 headline: String::new(),
                 headline_used: None,
@@ -401,7 +389,6 @@ pub fn build_tooltip(data: &[Subscription], error: Option<&str>, last_fetch: Opt
                     title: "今日 Token".into(),
                     icon: String::new(),
                     kind: "token".into(),
-                    tag: String::new(),
                     subtitle: String::new(),
                     headline: fmt_tok(t.total),
                     headline_used: None,

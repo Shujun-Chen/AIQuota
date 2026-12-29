@@ -124,7 +124,6 @@ struct Fonts<'a> {
     subline: LoadedFont<'a>,
     foot: LoadedFont<'a>,
     title: LoadedFont<'a>,
-    tag: LoadedFont<'a>,
     metric: LoadedFont<'a>,
     subtitle_s: LoadedFont<'a>,
     win_l: LoadedFont<'a>,
@@ -154,7 +153,6 @@ impl<'a> Fonts<'a> {
             subline: fc.get(11.5, SS_TIP),
             foot: fc.get(11.0, SS_TIP),
             title: fc.get_bold(13.5, SS_TIP),
-            tag: fc.get(11.0, SS_TIP),
             metric: fc.get_bold(14.5, SS_TIP),
             subtitle_s: fc.get_semibold(11.5, SS_TIP),
             win_l: fc.get(11.5, SS_TIP),
@@ -587,29 +585,22 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
     } else {
         0.0
     };
-    // 窄卡片（3 列布局）里「名称 + 标签 + 数字」可能挤不下：
-    // 先截断名称，再去掉标签，保证标题永远不与右侧数字重叠
+    // 窄卡片（3 列布局）里名称可能放不下：先降一级字号，还放不下才截断，
+    // 保证标题永远不与右侧数字重叠
     let limit = (xr - right_w - 8.0 - tx).max(24.0);
     let mut title = blk.title.clone();
     let mut title_font = &fonts.title;
-    let mut tw = measure(&fonts.title, &title);
+    let tw = measure(&fonts.title, &title);
     if tw > limit {
         // 窄卡（三列布局）里标题先降一级字号，还放不下才截断
         let small = measure(&fonts.subtitle_s, &title);
         if small <= limit {
             title_font = &fonts.subtitle_s;
-            tw = small;
         } else {
             title = ellipsize(&fonts.title, &title, limit);
-            tw = measure(&fonts.title, &title);
         }
     }
-    let tag_w = if blk.tag.is_empty() { 0.0 } else { measure(&fonts.tag, &blk.tag) };
-    let show_tag = !blk.tag.is_empty() && tw + 5.5 + tag_w <= limit;
     draw_baseline(canvas, title_font, tx, hb, &title, INK);
-    if show_tag {
-        draw_baseline(canvas, &fonts.tag, tx + tw + 5.5, hb, &blk.tag, FAINT);
-    }
     if !blk.subtitle.is_empty() {
         draw_right_baseline(canvas, &fonts.subtitle_s, xr, hb, &blk.subtitle, AMBER);
     } else if show_headline(blk) {
@@ -742,11 +733,7 @@ fn draw_balance_strip(canvas: &mut Canvas, x0: f32, y: f32, inner_w: f32, balanc
         }
         draw_baseline(canvas, &fonts.bal_l, tx, base, &blk.title, INK2);
         let tw = measure(&fonts.bal_l, &blk.title);
-        let mut vx = tx + tw;
-        if !blk.tag.is_empty() {
-            draw_baseline(canvas, &fonts.tag, vx + 4.5, base, &blk.tag, FAINT);
-            vx += 4.5 + measure(&fonts.tag, &blk.tag);
-        }
+        let vx = tx + tw;
         // 数值紧跟在名称后面（而不是右对齐到半列末尾），
         // 这样每个条目自成一组，短条目不会显得空
         let mut val = blk.subtitle.clone();
@@ -1034,7 +1021,6 @@ mod tests {
             title: "Kimi".into(),
             icon: "kimi-coding".into(),
             kind: "normal".into(),
-            tag: "Coding".into(),
             headline: "100%".into(),
             headline_used: Some(100.0),
             rows: vec![
@@ -1047,7 +1033,6 @@ mod tests {
             title: "MiniMax".into(),
             icon: "minimax-credits".into(),
             kind: "normal".into(),
-            tag: String::new(),
             subtitle: "积分 15,982".into(),
             rows: vec![
                 TipRow { label: "5h".into(), value: "0%".into(), note: "4h59m".into(), used: Some(0.0), fill: Some(0.0), is_group: false },
@@ -1060,7 +1045,6 @@ mod tests {
             title: "OpenDesign".into(),
             icon: "opendesign-plan".into(),
             kind: "normal".into(),
-            tag: "Go".into(),
             headline: "31%".into(),
             headline_used: Some(31.0),
             rows: vec![
@@ -1074,7 +1058,6 @@ mod tests {
             title: "DeepSeek".into(),
             icon: "deepseek-balance".into(),
             kind: "balance".into(),
-            tag: "API".into(),
             subtitle: "¥8.42".into(),
             ..Default::default()
         });
