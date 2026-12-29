@@ -551,6 +551,16 @@ fn tile_height(blk: &TipBlock, fonts: &Fonts, content_w: f32) -> f32 {
     h
 }
 
+/// 标题右侧的大数字是否要显示。
+///
+/// 额度卡的大数字是「最高已用百分比」，而卡片下半部分的窗口条
+/// （5h / 周 / 月：标签 + 数值 + 进度条）已经把这个数字写了一遍，
+/// 再挂一个百分比就是重复信息，标题右侧留白即可。
+/// 只有积分 / 余额这类额外信息（subtitle）才保留在标题右侧。
+fn show_headline(blk: &TipBlock) -> bool {
+    !blk.rows.iter().any(|r| r.fill.is_some()) && !blk.headline.is_empty()
+}
+
 fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock, fonts: &Fonts) {
     fill_rounded_rect(canvas, x * FS, y * FS, w * FS, h * FS, TILE_R * FS, [255, 255, 255, 11]);
     stroke_rounded_rect(canvas, x * FS, y * FS, w * FS, h * FS, TILE_R * FS, 1.0 * FS, [255, 255, 255, 24]);
@@ -572,7 +582,7 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
     // 右侧关键数字先占位，标题区还剩多少宽度才知道
     let right_w = if !blk.subtitle.is_empty() {
         measure(&fonts.subtitle_s, &blk.subtitle)
-    } else if !blk.headline.is_empty() {
+    } else if show_headline(blk) {
         measure(&fonts.metric, &blk.headline)
     } else {
         0.0
@@ -602,7 +612,7 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
     }
     if !blk.subtitle.is_empty() {
         draw_right_baseline(canvas, &fonts.subtitle_s, xr, hb, &blk.subtitle, AMBER);
-    } else if !blk.headline.is_empty() {
+    } else if show_headline(blk) {
         let ink = status_ink(blk.headline_used);
         draw_right_baseline(canvas, &fonts.metric, xr, hb, &blk.headline, ink);
     }
@@ -1084,6 +1094,36 @@ mod tests {
             ..Default::default()
         });
         TipModel { blocks, footer: "更新于 13:24".into() }
+    }
+
+    #[test]
+    fn headline_suppressed_when_window_rows_present() {
+        // 有额度窗口时，标题右侧不再重复显示百分比（窗口条已经写了同一个数字）
+        let mut blk = TipBlock {
+            title: "Kimi".into(),
+            headline: "76.1%".into(),
+            headline_used: Some(76.1),
+            ..Default::default()
+        };
+        assert!(show_headline(&blk), "没有窗口条时大数字不算重复信息");
+        blk.rows.push(TipRow {
+            label: "5h".into(),
+            value: "76.1%".into(),
+            used: Some(76.1),
+            fill: Some(76.1),
+            ..Default::default()
+        });
+        assert!(!show_headline(&blk), "有窗口条时大数字属于重复信息，应隐藏");
+        // 纯余额类（无窗口条）同样保留标题右侧的数值
+        let pure = TipBlock {
+            title: "余额".into(),
+            headline: "12".into(),
+            ..Default::default()
+        };
+        assert!(show_headline(&pure));
+        // 没有大数字就没有可显示的东西
+        let none = TipBlock { title: "空".into(), ..Default::default() };
+        assert!(!show_headline(&none));
     }
 
     #[test]
