@@ -3,7 +3,7 @@
 //! 与 Python 版 usage_widget.py 的 collect() / order_subscriptions() 对应。
 
 use crate::config::load_config_safe;
-use crate::fetch::{fetch_deepseek, fetch_kimi, fetch_opencode, fetch_opendesign};
+use crate::fetch::{fetch_deepseek, fetch_kimi, fetch_opencode, fetch_opendesign, fetch_workbuddy};
 use crate::http::str_field;
 use crate::mm_credit::fetch_minimax_balance;
 use crate::mm_util::{data_dirs, truncate};
@@ -153,6 +153,7 @@ fn collect_one(item: &Value, cfg: &Value) -> Option<Subscription> {
         "deepseek-balance" => "deepseek",
         "minimax-credits" => "minimax",
         "opendesign-plan" => "opendesign",
+        "workbuddy-credits" => "workbuddy",
         _ => return None,
     };
     let section = cfg.get(section_name).cloned().unwrap_or(Value::Null);
@@ -164,6 +165,7 @@ fn collect_one(item: &Value, cfg: &Value) -> Option<Subscription> {
         "kimi-coding" => fetch_kimi(&section),
         "deepseek-balance" => fetch_deepseek(&section),
         "opendesign-plan" => fetch_opendesign(&section),
+        "workbuddy-credits" => fetch_workbuddy(&section),
         "minimax-credits" => {
             let auth_dirs: Vec<String> = section
                 .get("authDirs")

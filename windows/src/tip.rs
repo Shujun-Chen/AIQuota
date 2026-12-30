@@ -141,6 +141,7 @@ fn accent_for_kind(kind: &str) -> [u8; 3] {
         "opencode" => [94, 200, 255],
         "opendesign-plan" => [95, 227, 176],
         "deepseek-balance" => [124, 155, 255],
+        "workbuddy-credits" => [0, 200, 133],
         _ => [176, 186, 214],
     }
 }

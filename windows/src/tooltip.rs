@@ -188,6 +188,7 @@ fn icon_for_kind(kind: &str) -> &'static str {
         "deepseek-balance" | "deepseek" => "deepseek-balance",
         "opencode" | "opencode-go" => "opencode",
         "minimax-credits" | "minimax" => "minimax-credits",
+        "workbuddy-credits" => "workbuddy-credits",
         _ => "",
     }
 }

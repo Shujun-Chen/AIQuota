@@ -387,6 +387,80 @@ pub fn fetch_opendesign(section: &Value) -> Result<Fetched, FetchError> {
         notes: Vec::new(),
     })
 }
+// ── WorkBuddy（腾讯 AI IDE）积分 ──
+//
+// 凭据来自本机 WorkBuddy 登录信息文件（见 wbauth.rs）：本地解密取 accessToken，
+// 既不落 config 明文，也不写日志。
+// 接口：POST {domain}/billing/meter/get-user-resource-summary
+//   data.TotalCredits = 当前周期剩余积分；data.Packages[] 里是各套餐的额度明细。
+// 网关会按 User-Agent 判定来客，所以必须显式带 UA（默认 UA 会被 403 拦下）。
+
+pub fn fetch_workbuddy(section: &Value) -> Result<Fetched, FetchError> {
+    let auth = crate::wbauth::load(section).map_err(FetchError)?;
+    let url = format!(
+        "https://{}{}",
+        auth.domain, "/billing/meter/get-user-resource-summary"
+    );
+    let bearer = format!("Bearer {}", auth.token);
+    let body = http_json(
+        &url,
+        &[
+            ("authorization", bearer.as_str()),
+            ("x-user-id", auth.uid.as_str()),
+            ("x-domain", auth.domain.as_str()),
+            ("user-agent", "WorkBuddy/Desktop"),
+            ("accept-language", "zh"),
+        ],
+        "POST",
+        Some("{}"),
+    )?;
+    let data = match body.get("data") {
+        Some(d) if d.is_object() => d,
+        _ => return Err(FetchError("积分接口无有效数据".into())),
+    };
+    let remain = match num_field(data, &["TotalCredits"]) {
+        Some(v) if v >= 0.0 => v,
+        _ => return Err(FetchError("积分接口未返回剩余积分".into())),
+    };
+    let total: f64 = data
+        .get("Packages")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| num_field(p, &["CycleTotalCapacity"]))
+                .sum()
+        })
+        .unwrap_or(0.0);
+    let plan = str_field(data, &["SubscriptionPackageName"]).unwrap_or_default();
+    let mut desc: Vec<String> = Vec::new();
+    if !plan.is_empty() {
+        desc.push(plan);
+    }
+    if total > 0.0 {
+        desc.push(format!("共 {} 积分", total.round() as i64));
+    }
+    let notes = if desc.is_empty() {
+        Vec::new()
+    } else {
+        vec![desc.join(" · ")]
+    };
+    let balance = Balance {
+        entries: vec![BalanceEntry {
+            currency: "credits".into(),
+            total: Some(remain),
+            granted: None,
+            topped_up: None,
+        }],
+        expiry: None,
+    };
+    Ok(Fetched {
+        windows: BTreeMap::new(),
+        balance: Some(balance),
+        source: "api".into(),
+        model: None,
+        notes,
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,6 +6,7 @@
 //!   - 110ms 轮询鼠标位置做命中判定
 //!   - 贴工作区左下角，宽 = 渲染图宽，高 34
 
+mod aesgcm;
 mod backdrop;
 mod canvas;
 mod cli;
@@ -23,10 +24,12 @@ mod mm_window;
 mod model;
 mod render;
 mod screen;
+mod sha256;
 mod text;
 mod tip;
 mod tokens;
 mod tooltip;
+mod wbauth;
 
 use crate::layered::LayeredWindow;
 use crate::model::{Subscription, TokenStats};
