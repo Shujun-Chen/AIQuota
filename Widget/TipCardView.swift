@@ -7,8 +7,6 @@ struct TipCardView: View {
     let model: TipModel
 
     private let cardW: CGFloat = 430
-    // 额度卡内小字可用宽度：((430 - 内边距 32 - 列间距 10) / 2) - 卡片内边距 24
-    private let noteWidth: CGFloat = 170
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -16,11 +14,11 @@ struct TipCardView: View {
             Rectangle().fill(Color.white.opacity(0.10)).frame(height: 1)
                 .padding(.top, 12).padding(.bottom, 10)
 
-            let grids = model.gridBlocks
-            if !grids.isEmpty {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                    ForEach(grids) { blk in
-                        SubscriptionTile(blk: blk, noteWidth: noteWidth)
+            let rows = gridRows
+            if !rows.isEmpty {
+                VStack(spacing: 10) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        SubscriptionRow(blocks: row, noteWidth: noteWidth(forColumns: row.count))
                     }
                 }
             }
@@ -39,7 +37,7 @@ struct TipCardView: View {
                     .foregroundStyle(TipPalette.muted)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.top, grids.isEmpty ? 0 : 8)
+                    .padding(.top, rows.isEmpty ? 0 : 8)
             }
         }
         .padding(.horizontal, 16)
@@ -54,6 +52,29 @@ struct TipCardView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(Color(red: 13/255, green: 19/255, blue: 46/255).opacity(0.82))
         )
+    }
+
+    // 网格分行规则对齐 Windows（grid_cols）：1 张一列，2 张两列，更多按两列排；
+    // 落单的一张独占整行。
+    private var gridRows: [[TipBlock]] {
+        let blocks = model.gridBlocks
+        guard !blocks.isEmpty else { return [] }
+        let cols = blocks.count <= 1 ? 1 : 2
+        var rows: [[TipBlock]] = []
+        var idx = 0
+        while idx < blocks.count {
+            let count = min(cols, blocks.count - idx)
+            rows.append(Array(blocks[idx..<(idx + count)]))
+            idx += count
+        }
+        return rows
+    }
+
+    // 单卡内小字可用宽度：卡片宽度减去内边距与列间距。
+    private func noteWidth(forColumns cols: Int) -> CGFloat {
+        let gaps = CGFloat(cols - 1) * 10
+        let tileW = (cardW - 32 - gaps) / CGFloat(cols)
+        return tileW - 24
     }
 
     private var header: some View {
@@ -84,9 +105,30 @@ struct TipCardView: View {
     }
 }
 
+// 一行额度卡：整行统一高度（取该行最高的一张），所以上下边是一条线。
+private struct SubscriptionRow: View {
+    let blocks: [TipBlock]
+    let noteWidth: CGFloat
+
+    private var height: CGFloat {
+        max(blocks.map { SubscriptionTile.intrinsicHeight(blk: $0, noteWidth: noteWidth) }.max() ?? 112, 70)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(blocks) { blk in
+                SubscriptionTile(blk: blk, noteWidth: noteWidth, height: height)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .frame(height: height, alignment: .top)
+    }
+}
+
 private struct SubscriptionTile: View {
     let blk: TipBlock
     let noteWidth: CGFloat
+    let height: CGFloat
 
     private var barRows: [TipRow] { blk.rows.filter { $0.fill != nil } }
     private var extraRows: [TipRow] { blk.rows.filter { $0.fill == nil } }
@@ -99,28 +141,31 @@ private struct SubscriptionTile: View {
     }
 
     // 小字自适应：优先整行排下，字号逐级下调（9.5 → 9.0 → 8.5），实在放不下才折两行。
-    private func noteMetrics(_ text: String) -> (size: CGFloat, lines: Int) {
+    private static func noteMetrics(_ text: String, width: CGFloat) -> (size: CGFloat, lines: Int) {
         for size in [CGFloat(9.5), 9.0, 8.5] {
             let w = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width
-            if w <= noteWidth { return (size, 1) }
+            if w <= width { return (size, 1) }
         }
         return (8.5, 2)
     }
 
-    private var noteLines: [NoteLine] {
+    private static func noteLines(for blk: TipBlock, width: CGFloat) -> [NoteLine] {
         Array(blk.lines.prefix(3)).map { text in
-            let m = noteMetrics(text)
+            let m = noteMetrics(text, width: width)
             return NoteLine(text: text, size: m.size, height: m.lines == 1 ? 14.5 : 24)
         }
     }
 
-    private var tileHeight: CGFloat {
+    // 内容自然高度（对齐 Windows 的 tile_height 公式）。
+    static func intrinsicHeight(blk: TipBlock, noteWidth: CGFloat) -> CGFloat {
+        let fills = blk.rows.filter { $0.fill != nil }
+        let extras = blk.rows.filter { $0.fill == nil }
+        let notes = noteLines(for: blk, width: noteWidth)
         var h: CGFloat = 12 + 19 + 8          // 上留白 + 标题行 + 标题下留白
-        if !barRows.isEmpty { h += 6 + 35 }  // 窗口条（标签 13 + 条 4 + 重置 12 + 间距 6）
-        if !extraRows.isEmpty { h += (barRows.isEmpty ? 0 : 2) + CGFloat(extraRows.count) * 15 }
-        let notes = noteLines
-        if !notes.isEmpty { h += (barRows.isEmpty && extraRows.isEmpty ? 0 : 2) + notes.reduce(0) { $0 + $1.height } }
-        if hasSpark { h += 6 + 16 }
+        if !fills.isEmpty { h += 6 + 35 }   // 窗口条（标签 13 + 条 4 + 重置 12 + 间距 6）
+        if !extras.isEmpty { h += (fills.isEmpty ? 0 : 2) + CGFloat(extras.count) * 15 }
+        if !notes.isEmpty { h += (fills.isEmpty && extras.isEmpty ? 0 : 2) + notes.reduce(0) { $0 + $1.height } }
+        if blk.series.contains(where: { $0 > 0 }) { h += 6 + 16 }
         return h + 12
     }
 
@@ -209,7 +254,7 @@ private struct SubscriptionTile: View {
                 .padding(.top, barRows.isEmpty ? 4 : 2)
             }
 
-            let notes = noteLines
+            let notes = SubscriptionTile.noteLines(for: blk, width: noteWidth)
             if !notes.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(notes.indices, id: \.self) { i in
@@ -224,14 +269,15 @@ private struct SubscriptionTile: View {
                 .padding(.top, (barRows.isEmpty && extraRows.isEmpty) ? 4 : 2)
             }
 
+            // 折线钉在卡片底边：同一行里各家卡片的折线也在一条线上。
             if hasSpark {
+                Spacer(minLength: 6)
                 UsageSparkline(series: blk.series)
-                    .padding(.top, 6)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 12)
-        .frame(height: tileHeight, alignment: .top)
+        .frame(height: height, alignment: .top)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.white.opacity(0.045))
