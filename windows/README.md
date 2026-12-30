@@ -8,7 +8,7 @@
 
 - **本体徽章**：每个带 5 小时窗口的订阅画一枚 38px 开口圆环（外弧 = 5h 已用百分比），内部上中下三层分别是窗口重置倒计时、月/周已用百分比和官方单色品牌图标；内底完全透明。
 - **悬停卡片**：只在最左侧徽章圆环热区触发；深色渐变玻璃卡片展示今日 Token 总量、按订阅分组的窗口彩条与倒计时、积分/余额、以及按调用端分组的 Token 明细。额度卡网格的列数随订阅数量自适应（1→1 列、2→2 列、3→3 列、4+→2 列），卡片宽度跟着列数一起变；纯余额订阅不占大胶囊，收成一行紧凑条目；正文按词换行，拉丁单词不会被劈开。
-- **监控对象**：Kimi、MiniMax、OpenCode、OpenDesign、DeepSeek；配置里支持 `hidden: true` 临时隐藏订阅而不删除配置段。
+- **监控对象**：Kimi、MiniMax、OpenCode、OpenDesign、DeepSeek 余额、WorkBuddy 积分；配置里支持 `hidden: true` 临时隐藏订阅而不删除配置段。
 - **次序可自定**：圆环条与弹窗共用同一份显示次序，默认按标题首字母，可用 `order` 配置项或命令行子命令调整。
 - **凭据安全**：`apiKey`、`accessToken`、`refreshToken`、`cookie`、`controlKey` 等敏感字段使用 Windows DPAPI 加密（`dpapi:v1:` 前缀），源码中不包含任何密钥。
 
@@ -30,7 +30,7 @@ cargo test --release
 ## 运行与配置
 
 - 默认读取可执行文件同目录下的 `config.json`，可用环境变量 `DSH_CONFIG_PATH` 指定其他路径。
-- `config.json` 包含 `subscriptions` 列表与各提供商配置段（`kimi` / `minimax` / `opencode` / `deepseek` / `opendesign`）。敏感字段首次以明文读入后会自动加密写回；不要把 `config.json` 提交到仓库。
+- `config.json` 包含 `subscriptions` 列表与各提供商配置段（`kimi` / `minimax` / `opencode` / `deepseek` / `opendesign` / `workbuddy`）。敏感字段首次以明文读入后会自动加密写回；不要把 `config.json` 提交到仓库。
 - 调试/验证开关（不创建窗口、不移动鼠标，适合离屏检查界面）：
   - `--dump-tip <out.bmp>`：导出完整的悬停详情卡片及同名 `.json` 模型；
   - `--dump-body <out.bmp>`：导出本体徽章条；
@@ -74,4 +74,4 @@ $widget = '...tools\dsh-usage-widget\dsh-usage-widget.exe'
 
 ## 数据来源
 
-各订阅用量来自其官方接口（Kimi Code、MiniMax、OpenCode Go、OpenDesign、DeepSeek 余额）；今日 Token 统计读取本机 MCode 的 SQLite 账本与 Kimi Code 的会话日志（`~/.kimi-code/sessions/**/wire.jsonl`），只读访问，不上传任何本地数据。
+各订阅用量来自其官方接口（Kimi Code、MiniMax、OpenCode Go、OpenDesign、DeepSeek 余额、WorkBuddy 积分）；今日 Token 统计读取本机 MCode 的 SQLite 账本与 Kimi Code 的会话日志（`~/.kimi-code/sessions/**/wire.jsonl`），只读访问，不上传任何本地数据。
