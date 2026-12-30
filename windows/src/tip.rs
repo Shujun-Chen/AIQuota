@@ -132,6 +132,9 @@ struct Fonts<'a> {
     extra_l: LoadedFont<'a>,
     extra_v: LoadedFont<'a>,
     note: LoadedFont<'a>,
+    note_s: LoadedFont<'a>,
+    note_xs: LoadedFont<'a>,
+    note_xxs: LoadedFont<'a>,
     tok_head: LoadedFont<'a>,
     tok_t: LoadedFont<'a>,
     tok_v: LoadedFont<'a>,
@@ -160,6 +163,9 @@ impl<'a> Fonts<'a> {
             extra_l: fc.get(11.5, SS_TIP),
             extra_v: fc.get_semibold(12.0, SS_TIP),
             note: fc.get(10.5, SS_TIP),
+            note_s: fc.get(9.5, SS_TIP),
+            note_xs: fc.get(9.0, SS_TIP),
+            note_xxs: fc.get(8.5, SS_TIP),
             tok_head: fc.get_semibold(12.5, SS_TIP),
             tok_t: fc.get_semibold(12.5, SS_TIP),
             tok_v: fc.get_semibold(12.5, SS_TIP),
@@ -514,10 +520,35 @@ fn card_width(cols: usize) -> f32 {
 }
 
 // ── 订阅卡片 ──
-fn tile_lines(blk: &TipBlock, fonts: &Fonts, content_w: f32) -> Vec<String> {
+/// 卡片小字的三档字号（从大到小）。
+fn note_font<'a>(fonts: &'a Fonts<'a>, idx: usize) -> &'a LoadedFont<'a> {
+    match idx {
+        0 => &fonts.note_s,
+        1 => &fonts.note_xs,
+        _ => &fonts.note_xxs,
+    }
+}
+
+/// 卡片内小字：优先整行排下，字号逐级下调（9.5 → 9.0 → 8.5），
+/// 实在放不下才折行（最多两行）。返回 (文本, 字号档位)。
+fn tile_lines(blk: &TipBlock, fonts: &Fonts, content_w: f32) -> Vec<(String, usize)> {
     let mut out = Vec::new();
     for ln in &blk.lines {
-        out.extend(wrap_text(&fonts.note, ln, content_w, 2));
+        let mut fit: Option<usize> = None;
+        for (i, f) in [&fonts.note_s, &fonts.note_xs, &fonts.note_xxs].iter().enumerate() {
+            if measure(f, ln) <= content_w {
+                fit = Some(i);
+                break;
+            }
+        }
+        match fit {
+            Some(i) => out.push((ln.clone(), i)),
+            None => {
+                for one in wrap_text(&fonts.note_xxs, ln, content_w, 2) {
+                    out.push((one, 2));
+                }
+            }
+        }
     }
     out
 }
@@ -668,15 +699,15 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
         cy += TILE_EXTRA_H;
     }
 
-    // 小字备注（换行、最多两行）
+    // 小字备注（自适应字号，整行排不下才折行）
     let lines = tile_lines(blk, fonts, cw);
     if !lines.is_empty() {
         if has_fills || blk.rows.len() != fills.len() {
             cy += 4.0;
         }
-        for ln in lines {
+        for (ln, fi) in lines {
             let ink = if ln.contains("失败") || ln.contains("错误") { ERR_INK } else { MUTED };
-            draw_baseline(canvas, &fonts.note, x0, cy + 10.5, &ln, ink);
+            draw_baseline(canvas, note_font(fonts, fi), x0, cy + 10.5, &ln, ink);
             cy += TILE_LINE_H;
         }
     }
@@ -693,9 +724,11 @@ const BAL_PER_ROW: usize = 3;
 /// 条目的备注行：(文本, 颜色)。带上订阅名，条目多时也分得清是谁的。
 fn balance_notes(blk: &TipBlock, fonts: &Fonts, w: f32) -> Vec<(String, [u8; 4])> {
     let mut out = Vec::new();
-    for ln in tile_lines(blk, fonts, w) {
-        let ink = if ln.contains("失败") || ln.contains("错误") { ERR_INK } else { MUTED };
-        out.push((format!("{}：{}", blk.title, ln), ink));
+    for src in &blk.lines {
+        for ln in wrap_text(&fonts.note, src, w, 2) {
+            let ink = if ln.contains("失败") || ln.contains("错误") { ERR_INK } else { MUTED };
+            out.push((format!("{}：{}", blk.title, ln), ink));
+        }
     }
     out
 }
