@@ -63,6 +63,50 @@ const BAL_LINE_H: f32 = 22.0;
 
 const TOK_ITEM_H: f32 = 19.5;
 
+/// 悬停卡片的目标高度（整图高度，含外圈投影边距，逻辑像素）。
+///
+/// 内容变多（额度卡变多、Token 明细行变多）时，留白会自动收紧，
+/// 卡片高度稳定在目标附近；真收不下才会超出。
+const TIP_TARGET_H: f32 = 400.0;
+
+/// 卡片版面的留白参数：整体按松紧系数缩放。
+#[derive(Clone, Copy)]
+struct Geo {
+    pad_top: f32,
+    pad_bottom: f32,
+    div_gap_top: f32,
+    div_gap_bot: f32,
+    grid_gap_y: f32,
+    bal_gap_top: f32,
+    tile_pad_y: f32,
+    tile_pad_bottom: f32,
+    tile_header_gap: f32,
+    tok_gap: f32,
+    tok_head_gap: f32,
+    tok_head_h: f32,
+}
+
+impl Geo {
+    /// tight = 1.0 是标准留白，0.0 是收到一半（只压留白，不动字号与行距）。
+    fn new(tight: f32) -> Self {
+        let s = 0.5 + 0.5 * tight.clamp(0.0, 1.0);
+        Geo {
+            pad_top: PAD_TOP * s,
+            pad_bottom: PAD_BOTTOM * s,
+            div_gap_top: HEADER_DIV_GAP_TOP * s,
+            div_gap_bot: HEADER_DIV_GAP_BOT * s,
+            grid_gap_y: GRID_GAP_Y * s,
+            bal_gap_top: BAL_GAP_TOP * s,
+            tile_pad_y: TILE_PAD_Y * s,
+            tile_pad_bottom: TILE_PAD_BOTTOM * s,
+            tile_header_gap: TILE_HEADER_GAP * s,
+            tok_gap: 14.0 * s,
+            tok_head_gap: 12.0 * s,
+            tok_head_h: 24.0 * s,
+        }
+    }
+}
+
 // ── 配色：卡片内部所有实色 alpha = 255；叠加层用 alpha<255 混合在不透明底上 ──
 const INK: [u8; 4] = [247, 249, 255, 255];
 const INK2: [u8; 4] = [188, 196, 224, 255];
@@ -555,11 +599,11 @@ fn tile_lines(blk: &TipBlock, fonts: &Fonts, content_w: f32) -> Vec<(String, usi
     out
 }
 
-fn tile_height(blk: &TipBlock, fonts: &Fonts, content_w: f32) -> f32 {
+fn tile_height(blk: &TipBlock, fonts: &Fonts, content_w: f32, geo: &Geo) -> f32 {
     let fills = blk.rows.iter().filter(|r| r.fill.is_some()).count();
     let extras = blk.rows.len().saturating_sub(fills);
     let lines = tile_lines(blk, fonts, content_w);
-    let mut h = TILE_PAD_Y + TILE_HEADER_H + TILE_HEADER_GAP;
+    let mut h = geo.tile_pad_y + TILE_HEADER_H + geo.tile_header_gap;
     if fills > 0 {
         h += TILE_BAND_H;
     }
@@ -578,7 +622,7 @@ fn tile_height(blk: &TipBlock, fonts: &Fonts, content_w: f32) -> f32 {
     if blk.series.iter().any(|v| v.is_finite()) {
         h += 6.0 + SPARK_H;
     }
-    h += TILE_PAD_BOTTOM;
+    h += geo.tile_pad_bottom;
     h
 }
 
@@ -639,7 +683,7 @@ fn show_headline(blk: &TipBlock) -> bool {
     !blk.rows.iter().any(|r| r.fill.is_some()) && !blk.headline.is_empty()
 }
 
-fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock, fonts: &Fonts) {
+fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock, fonts: &Fonts, geo: &Geo) {
     fill_rounded_rect(canvas, x * FS, y * FS, w * FS, h * FS, TILE_R * FS, [255, 255, 255, 11]);
     stroke_rounded_rect(canvas, x * FS, y * FS, w * FS, h * FS, TILE_R * FS, 1.0 * FS, [255, 255, 255, 24]);
     let x0 = x + TILE_PAD_X;
@@ -648,7 +692,7 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
     let acc = accent_for_kind(&blk.icon);
     let acc_ink = [acc[0], acc[1], acc[2], 255];
 
-    let mut cy = y + TILE_PAD_Y;
+    let mut cy = y + geo.tile_pad_y;
     // 头部：图标 + 名称 + 标签 + 右侧关键数字/次级文本
     let hb = cy + 11.0 + 4.8;
     let text_cy = hb - 4.8;
@@ -687,7 +731,7 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
         let ink = status_ink(blk.headline_used);
         draw_right_baseline(canvas, &fonts.metric, xr, hb, &blk.headline, ink);
     }
-    cy += TILE_HEADER_H + TILE_HEADER_GAP;
+    cy += TILE_HEADER_H + geo.tile_header_gap;
 
     // 窗口带：并排小列（标签+值 / 彩条 / 倒计时）
     let fills: Vec<&TipRow> = blk.rows.iter().filter(|r| r.fill.is_some()).collect();
@@ -870,11 +914,11 @@ fn group_height(g: &TGroup) -> f32 {
 }
 
 /// 计算 Token 区块总高度（含顶部 14px 间距与分割线）。
-fn token_section_height(groups: &[TGroup], inner_w: f32) -> f32 {
+fn token_section_height(groups: &[TGroup], inner_w: f32, geo: &Geo) -> f32 {
     if groups.is_empty() {
         return 0.0;
     }
-    let lead = 14.0 + 1.0 + 12.0 + 16.0 + 8.0;
+    let lead = geo.tok_gap + 1.0 + geo.tok_head_gap + geo.tok_head_h;
     if groups.len() <= 2 {
         let _ = inner_w;
         let h = groups.iter().map(group_height).fold(0.0f32, f32::max);
@@ -934,13 +978,13 @@ fn draw_group(canvas: &mut Canvas, cx0: f32, cxr: f32, y: f32, g: &TGroup, accen
     33.0 + g.items.len() as f32 * TOK_ITEM_H
 }
 
-fn draw_token_section(canvas: &mut Canvas, x0: f32, xr: f32, y: f32, inner_w: f32, groups: &[TGroup], fonts: &Fonts) {
-    let mut cy = y + 14.0;
+fn draw_token_section(canvas: &mut Canvas, x0: f32, xr: f32, y: f32, inner_w: f32, groups: &[TGroup], fonts: &Fonts, geo: &Geo) {
+    let mut cy = y + geo.tok_gap;
     fill_rect(canvas, x0 * FS, cy * FS, inner_w * FS, 1.0 * FS, [255, 255, 255, 26]);
-    cy += 1.0 + 12.0;
+    cy += 1.0 + geo.tok_head_gap;
     draw_baseline(canvas, &fonts.tok_head, x0, cy + 12.0, "今日 Token 明细", INK2);
     draw_right_baseline(canvas, &fonts.note, xr, cy + 12.0, "按调用端占比", FAINT);
-    cy += 16.0 + 8.0;
+    cy += geo.tok_head_h;
     let pct_col = max_pct_width(groups, fonts);
     if groups.len() == 1 {
         draw_group(canvas, x0, xr, cy, &groups[0], group_accent(0), pct_col, fonts);
@@ -995,34 +1039,76 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
         row_items.push((left..left + count).map(|i| (i, span)).collect());
         left += count;
     }
-    // 每行高度取该行卡片高度的最大值；独占整行的按整行宽度算高度
-    let mut row_heights: Vec<f32> = Vec::with_capacity(row_items.len());
-    for items in &row_items {
-        let mut h = 0.0f32;
-        for (i, span) in items {
-            let cw = if *span { inner_w - TILE_PAD_X * 2.0 } else { tile_cw };
-            h = h.max(tile_height(grid_blocks[*i], &fonts, cw));
-        }
-        row_heights.push(h.max(70.0));
-    }
     let grid_rows = row_items.len();
-    let grid_h: f32 = row_heights.iter().sum::<f32>() + if grid_rows > 1 { (grid_rows as f32 - 1.0) * GRID_GAP_Y } else { 0.0 };
-    let bal_h: f32 = if balances.is_empty() { 0.0 } else { BAL_GAP_TOP + balance_strip_height(&balances, &fonts, inner_w) };
     let groups = match token_block {
         Some(tb) => build_groups(tb),
         None => Vec::new(),
     };
-    let tok_h = token_section_height(&groups, inner_w);
+    // 高度自适应：先按标准留白量一遍，超出目标高度就把留白整体收紧
+    // （只压留白，字号与行距不动），让卡片高度稳定在目标附近。
+    let calc = |geo: &Geo| -> (f32, f32, f32) {
+        // 每行高度取该行卡片高度的最大值；独占整行的按整行宽度算高度
+        let mut grid_h = 0.0f32;
+        for (r, items) in row_items.iter().enumerate() {
+            let mut h = 0.0f32;
+            for (i, span) in items {
+                let cw = if *span { inner_w - TILE_PAD_X * 2.0 } else { tile_cw };
+                h = h.max(tile_height(grid_blocks[*i], &fonts, cw, geo));
+            }
+            grid_h += h.max(70.0);
+            if r + 1 < grid_rows {
+                grid_h += geo.grid_gap_y;
+            }
+        }
+        let bal_h = if balances.is_empty() {
+            0.0
+        } else {
+            geo.bal_gap_top + balance_strip_height(&balances, &fonts, inner_w)
+        };
+        let tok_h = token_section_height(&groups, inner_w, geo);
+        (grid_h, bal_h, tok_h)
+    };
+    let body_h = |geo: &Geo, g: f32, b: f32, t: f32| -> f32 {
+        geo.pad_top + HEADER_LABEL_H + HEADER_BIG_H + geo.div_gap_top + 1.0 + geo.div_gap_bot
+            + g
+            + b
+            + t
+            + geo.pad_bottom
+    };
+    let geo_full = Geo::new(1.0);
+    let (g1, b1, t1) = calc(&geo_full);
+    let h1 = body_h(&geo_full, g1, b1, t1);
+    let geo_min = Geo::new(0.0);
+    let (g0, b0, t0) = calc(&geo_min);
+    let h0 = body_h(&geo_min, g0, b0, t0);
+    // 目标：整张提示卡（含投影边距）不超过 TIP_TARGET_H
+    let target = TIP_TARGET_H - M_TOP - M_BOTTOM;
+    let geo = if h1 > target && h1 > h0 {
+        Geo::new(((target - h0) / (h1 - h0)).clamp(0.0, 1.0))
+    } else {
+        geo_full
+    };
+    let (grid_h, bal_h, tok_h) = calc(&geo);
+    // 每一行的卡片高度（按最终留白算）
+    let mut row_heights: Vec<f32> = Vec::with_capacity(grid_rows);
+    for items in &row_items {
+        let mut h = 0.0f32;
+        for (i, span) in items {
+            let cw = if *span { inner_w - TILE_PAD_X * 2.0 } else { tile_cw };
+            h = h.max(tile_height(grid_blocks[*i], &fonts, cw, &geo));
+        }
+        row_heights.push(h.max(70.0));
+    }
 
     // 总高度
-    let mut y = M_TOP + PAD_TOP;
-    y += HEADER_LABEL_H + HEADER_BIG_H + HEADER_DIV_GAP_TOP + 1.0 + HEADER_DIV_GAP_BOT;
+    let mut y = M_TOP + geo.pad_top;
+    y += HEADER_LABEL_H + HEADER_BIG_H + geo.div_gap_top + 1.0 + geo.div_gap_bot;
     if n_grid > 0 {
         y += grid_h;
     }
     y += bal_h;
     y += tok_h;
-    y += PAD_BOTTOM;
+    y += geo.pad_bottom;
     let card_bottom = y;
     let card_h = card_bottom - M_TOP;
     let th = (card_bottom + M_BOTTOM).round() as u32;
@@ -1033,7 +1119,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     paint_card_bg(&mut canvas, M_LEFT, M_TOP, card_w, card_h, CARD_R);
 
     // 头部
-    let mut cy = M_TOP + PAD_TOP;
+    let mut cy = M_TOP + geo.pad_top;
     let label_base = cy + 13.5;
     draw_baseline(&mut canvas, &fonts.ai, x0, label_base, "AI 用量", [206, 214, 238, 255]);
     if !model.footer.is_empty() {
@@ -1047,7 +1133,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
         draw_baseline(&mut canvas, &fonts.unit, x0 + num_w + 7.0, big_base, &big_unit, [196, 204, 232, 255]);
     }
     cy += HEADER_BIG_H;
-    cy += HEADER_DIV_GAP_TOP;
+    cy += geo.div_gap_top;
     fill_rect(&mut canvas, x0 * FS, cy * FS, inner_w * FS, 1.0 * FS, [255, 255, 255, 26]);
     cy += 1.0 + HEADER_DIV_GAP_BOT;
 
@@ -1061,21 +1147,21 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
                 } else {
                     (x0 + c as f32 * (tile_w + GRID_GAP_X), tile_w)
                 };
-                draw_tile(&mut canvas, tx, cy, tw, rh, grid_blocks[*i], &fonts);
+                draw_tile(&mut canvas, tx, cy, tw, rh, grid_blocks[*i], &fonts, &geo);
             }
-            cy += rh + if r + 1 < grid_rows { GRID_GAP_Y } else { 0.0 };
+            cy += rh + if r + 1 < grid_rows { geo.grid_gap_y } else { 0.0 };
         }
     }
 
     // 余额/积分：紧凑条目，一行摆完，不占大胶囊
     if !balances.is_empty() {
-        cy += BAL_GAP_TOP;
+        cy += geo.bal_gap_top;
         cy += draw_balance_strip(&mut canvas, x0, cy, inner_w, &balances, &fonts);
     }
 
     // 今日 Token 明细
     if !groups.is_empty() {
-        draw_token_section(&mut canvas, x0, xr, cy, inner_w, &groups, &fonts);
+        draw_token_section(&mut canvas, x0, xr, cy, inner_w, &groups, &fonts, &geo);
     }
 
     // 外圈描边（1 逻辑像素白色微光）
