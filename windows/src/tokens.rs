@@ -116,13 +116,14 @@ fn collect_wire_files(dir: &std::path::Path, out: &mut Vec<PathBuf>, depth: usiz
     }
 }
 
-/// 统计 Kimi Code 桌面端今日 token（只读 `~/.kimi-code` 下 wire.jsonl）。
+/// 统计 Kimi Code 桌面端的 token 用量，按 (provider 标签, 本地日) 分桶
+/// （只读 `~/.kimi-code` 下 wire.jsonl）。
 ///
 /// 口径：`usage.record` 且 `usageScope == "turn"` 的逐次记录
 /// （session 为汇总、prediction 为预测，计入会重复）。
 /// 流式逐行读取，避免整份 10MB+ 日志读入内存。
-fn kimi_code_daily_tokens(start_ms: i64) -> HashMap<String, i64> {
-    let mut out: HashMap<String, i64> = HashMap::new();
+fn kimi_code_tokens_by_day(start_ms: i64) -> HashMap<(String, i64), i64> {
+    let mut out: HashMap<(String, i64), i64> = HashMap::new();
     let home = match std::env::var("USERPROFILE") {
         Ok(v) if !v.is_empty() => PathBuf::from(v),
         _ => return out,
@@ -202,9 +203,93 @@ fn kimi_code_daily_tokens(start_ms: i64) -> HashMap<String, i64> {
                 continue;
             }
             let label = provider_label(&model_provider(model));
+            let day = local_day_index(ts);
+            *out.entry((label, day)).or_insert(0) += n;
+        }
+    }
+    out
+}
+
+/// Kimi Code 今日 token（按 provider 标签汇总）。
+fn kimi_code_daily_tokens(start_ms: i64) -> HashMap<String, i64> {
+    let today = local_day_index(start_ms);
+    let mut out: HashMap<String, i64> = HashMap::new();
+    for ((label, day), n) in kimi_code_tokens_by_day(start_ms) {
+        if day == today {
             *out.entry(label).or_insert(0) += n;
         }
     }
+    out
+}
+
+/// 本地日序号：(ts + 时区偏移) / 一天毫秒。
+fn local_day_index(ts_ms: i64) -> i64 {
+    let off_ms = crate::mm_util::local_offset_seconds(ts_ms / 1000) * 1000;
+    (ts_ms + off_ms).div_euclid(86_400_000)
+}
+
+/// 每个 provider 的每日用量序列（按天，最早在前）。
+pub type TokenSeries = HashMap<String, Vec<f64>>;
+
+/// 折线图数据：近 days 天每天的 token 用量（provider 标签 → 每日序列）。
+///
+/// 数据来源与「今日 Token 明细」一致：MCode 自己的 SQLite 账本 + Kimi Code 桌面端日志。
+/// 某天没有用量记 0（有那天就画那天的 0，不留空）。
+pub fn collect_token_series(days: i64, auth_dirs: &[String]) -> TokenSeries {
+    let n = days.max(1) as usize;
+    let today = local_day_index(now_ms());
+    let off_ms = crate::mm_util::local_offset_seconds(now_ms() / 1000) * 1000;
+    let mut out: TokenSeries = HashMap::new();
+    {
+        let mut push = |label: &str, day: i64, tokens: i64| {
+            if tokens <= 0 {
+                return;
+            }
+            let pos = today - day; // 0 = 今天
+            if pos < 0 || pos >= days {
+                return;
+            }
+            let idx = (days - 1 - pos) as usize; // 最早在前
+            let e = out.entry(label.to_string()).or_insert_with(|| vec![0.0; n]);
+            e[idx] += tokens as f64;
+        };
+        // MCode 账本：一次 SQL 按 (天, 模型) 聚合，有 ts 索引，毫秒级
+        if let Some(db) = pick_db(&data_dirs(auth_dirs)) {
+            let dsn = format!("file:{}?mode=ro", db.to_string_lossy().replace('\\', "/"));
+            if let Some(conn) = open_ro(&dsn) {
+                let start = (today - days + 1) * 86_400_000 - off_ms;
+                let sql = concat!(
+                    "select ((ts + ?2) / 86400000) as day, model, sum(coalesce(input_tokens,0)+coalesce(output_tokens,0)",
+                    "+coalesce(reasoning_tokens,0)+coalesce(cache_read_tokens,0)",
+                    "+coalesce(cache_write_tokens,0)) from local_runtime_token_usage ",
+                    "where ts >= ?1 group by day, model"
+                );
+                if let Ok(mut stmt) = conn.prepare(sql) {
+                    if let Ok(rows) = stmt.query_map([start, off_ms], |r| {
+                        let day: i64 = r.get(0)?;
+                        let model: String = r.get(1)?;
+                        let total: Option<i64> = r.get(2)?;
+                        Ok((day, model, total.unwrap_or(0)))
+                    }) {
+                        for row in rows.flatten() {
+                            let (day, model, total) = row;
+                            if total <= 0 {
+                                continue;
+                            }
+                            let label = provider_label(&model_provider(&model));
+                            push(&label, day, total);
+                        }
+                    }
+                }
+            }
+        }
+        // Kimi Code 桌面端日志
+        let start_ms = (today - days + 1) * 86_400_000 - off_ms;
+        for ((label, day), tokens) in kimi_code_tokens_by_day(start_ms) {
+            push(&label, day, tokens);
+        }
+    }
+    out.retain(|_, v| v.iter().any(|x| *x > 0.0));
     out
 }
 

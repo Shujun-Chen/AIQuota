@@ -11,7 +11,7 @@
 //! 约束：卡片内部最终像素 alpha 一律为 255（分层窗口半透明洞的历史坑）；
 //! 仅卡片外圈的柔和投影使用 alpha < 255，画在透明像素上，预乘合成干净。
 
-use crate::canvas::{downsample, fill_rect, fill_rounded_rect, stroke_rounded_rect, Canvas};
+use crate::canvas::{downsample, draw_line, fill_circle, fill_rect, fill_rounded_rect, stroke_rounded_rect, Canvas};
 use crate::font::{FontCache, LoadedFont};
 use crate::icons::draw_brand_icon_ss as draw_brand_icon;
 use crate::model::{TipBlock, TipModel, TipRow};
@@ -51,7 +51,9 @@ const TILE_PAD_BOTTOM: f32 = 12.0;
 const TILE_R: f32 = 12.0;
 const TILE_HEADER_H: f32 = 22.0;
 const TILE_HEADER_GAP: f32 = 8.0;
-const TILE_BAND_H: f32 = 38.0;
+const TILE_BAND_H: f32 = 36.0;
+/// 7 日用量折线图的高度（逻辑像素）。
+const SPARK_H: f32 = 24.0;
 const TILE_EXTRA_H: f32 = 18.0;
 const TILE_LINE_H: f32 = 14.5;
 
@@ -161,7 +163,7 @@ impl<'a> Fonts<'a> {
             reset_s: fc.get(9.5, SS_TIP),
             reset_xs: fc.get(9.0, SS_TIP),
             extra_l: fc.get(11.5, SS_TIP),
-            extra_v: fc.get_semibold(12.0, SS_TIP),
+            extra_v: fc.get_semibold(11.5, SS_TIP),
             note: fc.get(10.5, SS_TIP),
             note_s: fc.get(9.5, SS_TIP),
             note_xs: fc.get(9.0, SS_TIP),
@@ -563,18 +565,68 @@ fn tile_height(blk: &TipBlock, fonts: &Fonts, content_w: f32) -> f32 {
     }
     if extras > 0 {
         if fills > 0 {
-            h += 4.0;
+            h += 2.0;
         }
         h += extras as f32 * TILE_EXTRA_H;
     }
     if !lines.is_empty() {
         if fills > 0 || extras > 0 {
-            h += 4.0;
+            h += 2.0;
         }
         h += lines.len() as f32 * TILE_LINE_H;
     }
+    if blk.series.iter().any(|v| v.is_finite()) {
+        h += 6.0 + SPARK_H;
+    }
     h += TILE_PAD_BOTTOM;
     h
+}
+
+/// 画 7 日用量折线图：只有一条折线 + 末端一个小点（表示「今天」）。
+///
+/// 序列按天排列（最早在前），缺的那天是 NaN：断点不连线，
+/// 横坐标按天序号均分，纵坐标按有数值的区间自适应。
+fn draw_sparkline(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, series: &[f64], ink: [u8; 4]) {
+    if series.len() < 2 || w <= 1.0 {
+        return;
+    }
+    let mut min = f64::MAX;
+    let mut max = f64::MIN;
+    for v in series.iter().filter(|v| v.is_finite()) {
+        min = min.min(*v);
+        max = max.max(*v);
+    }
+    if min > max {
+        return;
+    }
+    if (max - min).abs() < 0.5 {
+        // 数值几乎持平：上下各留一点，折线画在中间，不贴边
+        min -= 1.0;
+        max += 1.0;
+    }
+    let pad = 2.0;
+    let top = y + pad;
+    let hh = (h - pad * 2.0).max(2.0);
+    let step = w / (series.len() - 1) as f32;
+    let mut prev: Option<(f32, f32)> = None;
+    let mut last: Option<(f32, f32)> = None;
+    for (i, v) in series.iter().enumerate() {
+        if !v.is_finite() {
+            prev = None;
+            continue;
+        }
+        let t = ((*v - min) / (max - min)).clamp(0.0, 1.0) as f32;
+        let px = x + i as f32 * step;
+        let py = top + hh - t * hh;
+        if let Some((qx, qy)) = prev {
+            draw_line(canvas, qx * FS, qy * FS, px * FS, py * FS, 1.3 * FS, ink);
+        }
+        prev = Some((px, py));
+        last = Some((px, py));
+    }
+    if let Some((px, py)) = last {
+        fill_circle(canvas, px * FS, py * FS, 1.5 * FS, ink);
+    }
 }
 
 /// 标题右侧的大数字是否要显示。
@@ -686,16 +738,16 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
         cy += TILE_BAND_H;
     }
 
-    // 非进度条行（如余额）
+    // 非进度条行（如余额）：数值与标题右侧的积分同字号同色
     let mut first_extra = true;
     for row in blk.rows.iter().filter(|r| r.fill.is_none()) {
         if first_extra && has_fills {
-            cy += 4.0;
+            cy += 2.0;
         }
         first_extra = false;
-        let base = cy + 12.5;
+        let base = cy + 10.0;
         draw_baseline(canvas, &fonts.extra_l, x0, base, &row.label, MUTED);
-        draw_right_baseline(canvas, &fonts.extra_v, xr, base, &row.value, INK);
+        draw_right_baseline(canvas, &fonts.extra_v, xr, base, &row.value, AMBER);
         cy += TILE_EXTRA_H;
     }
 
@@ -703,13 +755,18 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
     let lines = tile_lines(blk, fonts, cw);
     if !lines.is_empty() {
         if has_fills || blk.rows.len() != fills.len() {
-            cy += 4.0;
+            cy += 2.0;
         }
         for (ln, fi) in lines {
             let ink = if ln.contains("失败") || ln.contains("错误") { ERR_INK } else { MUTED };
-            draw_baseline(canvas, note_font(fonts, fi), x0, cy + 10.5, &ln, ink);
+            draw_baseline(canvas, note_font(fonts, fi), x0, cy + 8.0, &ln, ink);
             cy += TILE_LINE_H;
         }
+    }
+
+    // 7 日用量折线图（简约：一条折线 + 末端一个小点表示「今天」）
+    if blk.series.iter().any(|v| v.is_finite()) {
+        draw_sparkline(canvas, x0, cy + 6.0, cw, SPARK_H, &blk.series, acc_ink);
     }
 }
 

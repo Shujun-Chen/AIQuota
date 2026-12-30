@@ -30,6 +30,7 @@ mod tooltip;
 
 use crate::layered::LayeredWindow;
 use crate::model::{Subscription, TokenStats};
+use crate::tokens::TokenSeries;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -51,10 +52,16 @@ struct Pending {
 /// 今日 Token 统计的独立更新（与 HTTP 取数解耦）。
 struct TokenUpdate {
     tokens: Option<TokenStats>,
+    /// 近 7 日每日用量（provider 标签 → 每日序列），供卡片画折线图。
+    series: TokenSeries,
 }
 
 /// 今日 Token 统计线程的刷新间隔（毫秒）。
 const TOKEN_REFRESH_MS: u64 = 60_000;
+/// 折线图的天数（近 7 天）。
+const SERIES_DAYS: i64 = 7;
+/// 折线数据的刷新间隔（毫秒）：要扫日志 + 跑 SQL，10 分钟一次足够。
+const SERIES_REFRESH_MS: u64 = 600_000;
 /// 单轮取数超过该时长视为卡死（毫秒）。HTTP 已有 20 秒总超时，这里是兜底。
 const FETCH_STUCK_MS: u64 = 150_000;
 
@@ -121,7 +128,8 @@ fn main() {
                 .unwrap_or_default()
         };
         let toks = tokens::collect_daily_tokens(&dirs);
-        let model = tooltip::build_tooltip(&d, e.as_deref(), None, toks.as_ref());
+        let series = tokens::collect_token_series(SERIES_DAYS, &dirs);
+        let model = tooltip::build_tooltip(&d, e.as_deref(), None, toks.as_ref(), &series);
         let cv = tip::render_tip(&model, &fonts);
         let (ws, priv_kb) = mem_usage_kb();
         mm_util::log_line(&format!("MEMCHECK render-tip ws={}KB priv={}KB size={}x{}", ws, priv_kb, cv.w, cv.h));
@@ -149,7 +157,8 @@ fn main() {
                 .unwrap_or_default()
         };
         let toks = tokens::collect_daily_tokens(&auth_dirs);
-        let model = tooltip::build_tooltip(&data, err.as_deref(), Some(mm_util::now_ms()), toks.as_ref());
+        let series = tokens::collect_token_series(SERIES_DAYS, &auth_dirs);
+        let model = tooltip::build_tooltip(&data, err.as_deref(), Some(mm_util::now_ms()), toks.as_ref(), &series);
         let t_render = Instant::now();
         let tip_canvas = tip::render_tip(&model, &fonts);
         let render_ms = t_render.elapsed().as_millis();
@@ -194,7 +203,7 @@ fn main() {
         };
         // 对照渲染时排除「今日 Token」块与时间戳，保证与 Python 侧输入一致。
         let _ = &toks;
-        let model = tooltip::build_tooltip(&data, err.as_deref(), None, None);
+        let model = tooltip::build_tooltip(&data, err.as_deref(), None, None, &TokenSeries::new());
         let tip_canvas = tip::render_tip(&model, &fonts);
         let tip_path = path.replace(".bmp", "_tip.bmp");
         let _ = canvas::save_bmp(&tip_canvas, &tip_path);
@@ -251,17 +260,26 @@ fn run_app() {
     {
         let tok_tx = tok_tx.clone();
         std::thread::spawn(move || {
+            let mut series_cache: TokenSeries = TokenSeries::new();
+            let mut series_at: Option<Instant> = None;
             loop {
-                let toks = {
+                let auth_dirs: Vec<String> = {
                     let (cfg, _) = config::load_config_safe();
-                    let auth_dirs: Vec<String> = cfg
-                        .get("minimax")
+                    cfg.get("minimax")
                         .and_then(|m| m.get("authDirs"))
                         .and_then(|a| a.as_array())
                         .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-                        .unwrap_or_default();
-                    tokens::collect_daily_tokens(&auth_dirs)
+                        .unwrap_or_default()
                 };
+                let toks = tokens::collect_daily_tokens(&auth_dirs);
+                // 7 日折线要扫日志 + 跑 SQL，每 10 分钟刷一次就够
+                if series_at
+                    .map(|t| t.elapsed() >= Duration::from_millis(SERIES_REFRESH_MS))
+                    .unwrap_or(true)
+                {
+                    series_cache = tokens::collect_token_series(SERIES_DAYS, &auth_dirs);
+                    series_at = Some(Instant::now());
+                }
                 // 记一行 Token 统计，便于从日志确认「今日 Token」是否持续增长
                 if let Some(t) = &toks {
                     mm_util::log_line(&format!(
@@ -272,7 +290,7 @@ fn run_app() {
                 } else {
                     mm_util::log_line("TOKEN total=0 groups=0");
                 }
-                if tok_tx.send(TokenUpdate { tokens: toks }).is_err() {
+                if tok_tx.send(TokenUpdate { tokens: toks, series: series_cache.clone() }).is_err() {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(TOKEN_REFRESH_MS));
@@ -284,6 +302,8 @@ fn run_app() {
     let mut last_error: Option<String> = None;
     let mut last_fetch: Option<i64> = None;
     let mut tokens: Option<TokenStats> = None;
+    // 近 7 日每日用量（provider 标签 → 每日序列），供卡片画折线图
+    let mut series: TokenSeries = TokenSeries::new();
     let mut refresh_ms = config::DEFAULT_REFRESH_MS;
     let mut hovering = false;
     let mut tip_visible = false;
@@ -338,7 +358,7 @@ fn run_app() {
                 }
                 render_now(&mut widget, &data, &last_error, luma, &fonts, wa, &mut rect);
                 if tip_visible {
-                    refresh_tip(&mut tip, &data, &last_error, last_fetch, &tokens, &fonts, wa, rect);
+                    refresh_tip(&mut tip, &data, &last_error, last_fetch, &tokens, &series, &fonts, wa, rect);
                 }
             }
         }
@@ -385,8 +405,9 @@ fn run_app() {
         // 消费 Token 统计更新（独立线程，不受 HTTP 卡住影响）
         if let Ok(tu) = tok_rx.try_recv() {
             tokens = tu.tokens;
+            series = tu.series;
             if tip_visible {
-                refresh_tip(&mut tip, &data, &last_error, last_fetch, &tokens, &fonts, wa, rect);
+                refresh_tip(&mut tip, &data, &last_error, last_fetch, &tokens, &series, &fonts, wa, rect);
             }
         }
 
@@ -395,7 +416,7 @@ fn run_app() {
         if inside && !hovering {
             hovering = true;
             tip_visible = true;
-            if let Some((tx, ty)) = refresh_tip(&mut tip, &data, &last_error, last_fetch, &tokens, &fonts, wa, rect) {
+            if let Some((tx, ty)) = refresh_tip(&mut tip, &data, &last_error, last_fetch, &tokens, &series, &fonts, wa, rect) {
                 if !animate_tip_in(&mut tip, &data, rect, tx, ty) {
                     hovering = false;
                     tip_visible = false;
@@ -488,11 +509,12 @@ fn refresh_tip(
     error: &Option<String>,
     last_fetch: Option<i64>,
     tokens: &Option<TokenStats>,
+    series: &TokenSeries,
     fonts: &font::FontCache,
     wa: (i32, i32, i32, i32),
     rect: (i32, i32, i32, i32),
 ) -> Option<(i32, i32)> {
-    let model = tooltip::build_tooltip(data, error.as_deref(), last_fetch, tokens.as_ref());
+    let model = tooltip::build_tooltip(data, error.as_deref(), last_fetch, tokens.as_ref(), series);
     let canvas = tip::render_tip(&model, fonts);
     let w = canvas.w as i32;
     let h = canvas.h as i32;

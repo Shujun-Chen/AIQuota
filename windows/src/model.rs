@@ -141,6 +141,9 @@ pub struct TipBlock {
     pub headline_used: Option<f64>,
     pub rows: Vec<TipRow>,
     pub lines: Vec<String>,
+    /// 7 日用量折线图数据（按天，最早在前；缺的那天是 NaN）。
+    #[serde(default)]
+    pub series: Vec<f64>,
 }
 
 /// tooltip 整体模型。

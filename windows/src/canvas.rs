@@ -92,6 +92,34 @@ pub fn fill_circle(canvas: &mut Canvas, cx: f32, cy: f32, r: f32, color: [u8; 4]
     );
 }
 
+/// 画一条线段（按点到线段的距离判定，端点为圆头）。
+///
+/// 坐标是画布像素（浮点）；超采样画布上画粗边，下采样后即为抗锯齿效果。
+pub fn draw_line(canvas: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: [u8; 4]) {
+    let r = (width * 0.5).max(0.5);
+    let pad = r + 1.0;
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len2 = dx * dx + dy * dy;
+    fill_mask(
+        canvas,
+        (x0.min(x1) - pad, y0.min(y1) - pad, x0.max(x1) + pad, y0.max(y1) + pad),
+        |px, py| {
+            let t = if len2 <= 1e-6 {
+                0.0
+            } else {
+                (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0)
+            };
+            let qx = x0 + t * dx;
+            let qy = y0 + t * dy;
+            let ex = px - qx;
+            let ey = py - qy;
+            ex * ex + ey * ey <= r * r
+        },
+        color,
+    );
+}
+
 /// 矩形填充。
 pub fn fill_rect(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, color: [u8; 4]) {
     fill_mask(

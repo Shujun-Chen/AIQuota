@@ -3,6 +3,7 @@
 //! 与 Python 版 usage_widget.py 的 build_tooltip 对应。
 
 use crate::model::{Subscription, TipBlock, TipModel, TipRow, TokenStats};
+use crate::tokens::TokenSeries;
 
 const LABEL: [(&str, &str); 3] = [
     ("fiveHour", "5h"),
@@ -168,6 +169,17 @@ fn window_label(key: &str) -> String {
     key.to_string()
 }
 
+/// 订阅 kind → Token 统计里的 provider 标签（用于取 7 日折线数据）。
+fn provider_for_kind(kind: &str) -> Option<&'static str> {
+    match kind {
+        "kimi-coding" => Some("Kimi"),
+        "opendesign-plan" => Some("OpenDesign"),
+        "opencode" | "opencode-go" => Some("OpenCode"),
+        "minimax-credits" | "minimax" => Some("MiniMax"),
+        _ => None,
+    }
+}
+
 /// 订阅 kind → 官方图标 kind（与本体徽章一致）。
 fn icon_for_kind(kind: &str) -> &'static str {
     match kind {
@@ -224,7 +236,13 @@ fn fmt_tok(n: i64) -> String {
 }
 
 /// 构建 tooltip 模型。
-pub fn build_tooltip(data: &[Subscription], error: Option<&str>, last_fetch: Option<i64>, tokens: Option<&TokenStats>) -> TipModel {
+pub fn build_tooltip(
+    data: &[Subscription],
+    error: Option<&str>,
+    last_fetch: Option<i64>,
+    tokens: Option<&TokenStats>,
+    series: &TokenSeries,
+) -> TipModel {
     let mut model = TipModel::default();
     if let Some(e) = error {
         model.blocks.push(TipBlock {
@@ -251,6 +269,9 @@ pub fn build_tooltip(data: &[Subscription], error: Option<&str>, last_fetch: Opt
                 headline_used: None,
                 rows: vec![],
                 lines: vec![],
+                series: provider_for_kind(&sub.kind)
+                    .and_then(|p| series.get(p).cloned())
+                    .unwrap_or_default(),
             };
             if let Some(e) = &sub.error {
                 let msg: String = e.chars().take(140).collect();
@@ -394,6 +415,7 @@ pub fn build_tooltip(data: &[Subscription], error: Option<&str>, last_fetch: Opt
                     headline_used: None,
                     rows,
                     lines: Vec::new(),
+                    series: Vec::new(),
                 });
             }
         }
