@@ -38,8 +38,8 @@ const PAD_X: f32 = 20.0;
 const PAD_TOP: f32 = 16.0;
 const PAD_BOTTOM: f32 = 18.0;
 
-const HEADER_LABEL_H: f32 = 18.0;
-const HEADER_BIG_H: f32 = 46.0;
+const HEADER_LABEL_H: f32 = 15.0;
+const HEADER_BIG_H: f32 = 42.0;
 const HEADER_DIV_GAP_TOP: f32 = 16.0;
 const HEADER_DIV_GAP_BOT: f32 = 14.0;
 
@@ -49,25 +49,25 @@ const TILE_PAD_X: f32 = 13.0;
 const TILE_PAD_Y: f32 = 12.0;
 const TILE_PAD_BOTTOM: f32 = 12.0;
 const TILE_R: f32 = 12.0;
-const TILE_HEADER_H: f32 = 22.0;
+const TILE_HEADER_H: f32 = 19.0;
 const TILE_HEADER_GAP: f32 = 8.0;
-const TILE_BAND_H: f32 = 36.0;
+const TILE_BAND_H: f32 = 30.0;
 /// 7 日用量折线图的高度（逻辑像素）。
 const SPARK_H: f32 = 16.0;
-const TILE_EXTRA_H: f32 = 18.0;
+const TILE_EXTRA_H: f32 = 14.0;
 const TILE_LINE_H: f32 = 14.5;
 
 // 余额/积分区：单行紧凑条目（无底板、无胶囊），备注另起小字
 const BAL_GAP_TOP: f32 = 12.0;
 const BAL_LINE_H: f32 = 22.0;
 
-const TOK_ITEM_H: f32 = 19.5;
+const TOK_ITEM_H: f32 = 16.0;
 
 /// 悬停卡片的目标高度（整图高度，含外圈投影边距，逻辑像素）。
 ///
 /// 内容变多（额度卡变多、Token 明细行变多）时，留白会自动收紧，
 /// 卡片高度稳定在目标附近；真收不下才会超出。
-const TIP_TARGET_H: f32 = 400.0;
+const TIP_TARGET_H: f32 = 300.0;
 
 /// 卡片版面的留白参数：整体按松紧系数缩放。
 #[derive(Clone, Copy)]
@@ -84,25 +84,40 @@ struct Geo {
     tok_gap: f32,
     tok_head_gap: f32,
     tok_head_h: f32,
+    /// 内容行高：跟松紧一起收，但收到 78% 为止，避免文字挤在一起
+    extra_h: f32,
+    line_h: f32,
+    spark_h: f32,
+    bal_line_h: f32,
 }
 
 impl Geo {
-    /// tight = 1.0 是标准留白，0.0 是收到一半（只压留白，不动字号与行距）。
+    /// tight = 1.0 是标准留白，0.0 是收到最紧（压留白 + 收一点行距，字号不动）。
     fn new(tight: f32) -> Self {
-        let s = 0.5 + 0.5 * tight.clamp(0.0, 1.0);
+        let t = tight.clamp(0.0, 1.0);
+        // 留白收到 10%，但每处都有下限（图标要 8px、标题要 15px，否则会相碰）
+        let s = 0.10 + 0.90 * t;
+        // 内容行高只收到 78%（再紧字就挤了）
+        let c = 0.78 + 0.22 * t;
         Geo {
-            pad_top: PAD_TOP * s,
-            pad_bottom: PAD_BOTTOM * s,
-            div_gap_top: HEADER_DIV_GAP_TOP * s,
-            div_gap_bot: HEADER_DIV_GAP_BOT * s,
-            grid_gap_y: GRID_GAP_Y * s,
-            bal_gap_top: BAL_GAP_TOP * s,
-            tile_pad_y: TILE_PAD_Y * s,
-            tile_pad_bottom: TILE_PAD_BOTTOM * s,
-            tile_header_gap: TILE_HEADER_GAP * s,
-            tok_gap: 14.0 * s,
-            tok_head_gap: 12.0 * s,
-            tok_head_h: 24.0 * s,
+            pad_top: (PAD_TOP * s).max(4.0),
+            pad_bottom: (PAD_BOTTOM * s).max(4.0),
+            div_gap_top: (HEADER_DIV_GAP_TOP * s).max(3.0),
+            div_gap_bot: (HEADER_DIV_GAP_BOT * s).max(3.0),
+            grid_gap_y: (GRID_GAP_Y * s).max(4.0),
+            bal_gap_top: (BAL_GAP_TOP * s).max(3.0),
+            // 卡片内边距不能低于 8px：品牌图标高 14px，靠上就会顶出卡片
+            tile_pad_y: (TILE_PAD_Y * s).max(8.0),
+            tile_pad_bottom: (TILE_PAD_BOTTOM * s).max(5.0),
+            tile_header_gap: (TILE_HEADER_GAP * s).max(2.0),
+            tok_gap: (14.0 * s).max(3.0),
+            tok_head_gap: (12.0 * s).max(2.0),
+            // 「今日 Token 明细」这行标题有 12.5px 字高，块高不能低于 15px
+            tok_head_h: (24.0 * s).max(14.0),
+            extra_h: TILE_EXTRA_H * c,
+            line_h: TILE_LINE_H * c,
+            spark_h: SPARK_H * c,
+            bal_line_h: (BAL_LINE_H * c).max(15.0),
         }
     }
 }
@@ -611,16 +626,16 @@ fn tile_height(blk: &TipBlock, fonts: &Fonts, content_w: f32, geo: &Geo) -> f32 
         if fills > 0 {
             h += 2.0;
         }
-        h += extras as f32 * TILE_EXTRA_H;
+        h += extras as f32 * geo.extra_h;
     }
     if !lines.is_empty() {
         if fills > 0 || extras > 0 {
             h += 2.0;
         }
-        h += lines.len() as f32 * TILE_LINE_H;
+        h += lines.len() as f32 * geo.line_h;
     }
     if blk.series.iter().any(|v| v.is_finite()) {
-        h += 6.0 + SPARK_H;
+        h += 6.0 + geo.spark_h;
     }
     h += geo.tile_pad_bottom;
     h
@@ -756,10 +771,10 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
         for (i, row) in fills.iter().enumerate() {
             let cx0 = x0 + i as f32 * (col_w + gap);
             let cxr = cx0 + col_w;
-            let lbl_base = cy + 11.5;
+            let lbl_base = cy + 9.5;
             draw_baseline(canvas, &fonts.win_l, cx0, lbl_base, &row.label, INK2);
             draw_right_baseline(canvas, &fonts.win_v, cxr, lbl_base, &row.value, status_ink(row.used));
-            let bar_y = cy + 17.0;
+            let bar_y = cy + 13.5;
             let bar_h = 4.5;
             fill_rounded_rect(canvas, cx0 * FS, bar_y * FS, col_w * FS, bar_h * FS, (bar_h * 0.5) * FS, [255, 255, 255, 30]);
             let frac = (row.fill.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0) as f32;
@@ -769,7 +784,7 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
             }
             let reset = &resets[i];
             if !reset.is_empty() {
-                let rb = bar_y + bar_h + 10.5;
+                let rb = bar_y + bar_h + 10.0;
                 let ink = if reset.contains("限流") { HOT } else { MUTED };
                 if measure(f_reset, reset) <= col_w {
                     draw_baseline(canvas, f_reset, cx0, rb, reset, ink);
@@ -792,7 +807,7 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
         let base = cy + 10.0;
         draw_baseline(canvas, &fonts.extra_l, x0, base, &row.label, MUTED);
         draw_right_baseline(canvas, &fonts.extra_v, xr, base, &row.value, AMBER);
-        cy += TILE_EXTRA_H;
+        cy += geo.extra_h;
     }
 
     // 小字备注（自适应字号，整行排不下才折行）
@@ -804,13 +819,13 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock
         for (ln, fi) in lines {
             let ink = if ln.contains("失败") || ln.contains("错误") { ERR_INK } else { MUTED };
             draw_baseline(canvas, note_font(fonts, fi), x0, cy + 8.0, &ln, ink);
-            cy += TILE_LINE_H;
+            cy += geo.line_h;
         }
     }
 
     // 7 日用量折线图（简约：一条折线 + 末端一个小点表示「今天」）
     if blk.series.iter().any(|v| v.is_finite()) {
-        draw_sparkline(canvas, x0, cy + 6.0, cw, SPARK_H, &blk.series, acc_ink);
+        draw_sparkline(canvas, x0, cy + 6.0, cw, geo.spark_h, &blk.series, acc_ink);
     }
 }
 
@@ -835,18 +850,18 @@ fn balance_notes(blk: &TipBlock, fonts: &Fonts, w: f32) -> Vec<(String, [u8; 4])
 }
 
 /// 余额/积分区总高度。
-fn balance_strip_height(balances: &[&TipBlock], fonts: &Fonts, inner_w: f32) -> f32 {
+fn balance_strip_height(balances: &[&TipBlock], fonts: &Fonts, inner_w: f32, geo: &Geo) -> f32 {
     let per_row = balances.len().min(BAL_PER_ROW).max(1);
     let rows = (balances.len() + per_row - 1) / per_row;
-    let mut h = rows as f32 * BAL_LINE_H;
+    let mut h = rows as f32 * geo.bal_line_h;
     for blk in balances {
-        h += balance_notes(blk, fonts, inner_w - 24.0).len() as f32 * TILE_LINE_H;
+        h += balance_notes(blk, fonts, inner_w - 24.0).len() as f32 * geo.line_h;
     }
     h
 }
 
 /// 画余额/积分紧凑条目，返回占用高度。
-fn draw_balance_strip(canvas: &mut Canvas, x0: f32, y: f32, inner_w: f32, balances: &[&TipBlock], fonts: &Fonts) -> f32 {
+fn draw_balance_strip(canvas: &mut Canvas, x0: f32, y: f32, inner_w: f32, balances: &[&TipBlock], fonts: &Fonts, geo: &Geo) -> f32 {
     let per_row = balances.len().min(BAL_PER_ROW).max(1);
     let rows = (balances.len() + per_row - 1) / per_row;
     let col_w = inner_w / per_row as f32;
@@ -854,7 +869,7 @@ fn draw_balance_strip(canvas: &mut Canvas, x0: f32, y: f32, inner_w: f32, balanc
         let row = i / per_row;
         let c = i % per_row;
         let cx0 = x0 + c as f32 * col_w;
-        let base = y + 14.0 + row as f32 * BAL_LINE_H;
+        let base = y + (geo.bal_line_h - 8.0) + row as f32 * geo.bal_line_h;
         let acc = accent_for_kind(&blk.icon);
         let acc_ink = [acc[0], acc[1], acc[2], 255];
         let mut tx = cx0;
@@ -881,11 +896,11 @@ fn draw_balance_strip(canvas: &mut Canvas, x0: f32, y: f32, inner_w: f32, balanc
         }
     }
     // 备注：到期提示、窗口取数失败等，小字另起
-    let mut cy = y + rows as f32 * BAL_LINE_H;
+    let mut cy = y + rows as f32 * geo.bal_line_h;
     for blk in balances {
         for (txt, ink) in balance_notes(blk, fonts, inner_w - 24.0) {
             draw_baseline(canvas, &fonts.note, x0 + 2.0, cy + 10.5, &txt, ink);
-            cy += TILE_LINE_H;
+            cy += geo.line_h;
         }
     }
     cy - y
@@ -910,8 +925,11 @@ fn build_groups(blk: &TipBlock) -> Vec<TGroup<'_>> {
 }
 
 fn group_height(g: &TGroup) -> f32 {
-    16.0 + 5.0 + 4.0 + 8.0 + g.items.len() as f32 * TOK_ITEM_H
+    GROUP_HEAD_H + g.items.len() as f32 * TOK_ITEM_H
 }
+
+/// 组头（名称 + 占比条 + 子项起始）的块高。
+const GROUP_HEAD_H: f32 = 28.0;
 
 /// 计算 Token 区块总高度（含顶部 14px 间距与分割线）。
 fn token_section_height(groups: &[TGroup], inner_w: f32, geo: &Geo) -> f32 {
@@ -949,13 +967,13 @@ fn max_pct_width(groups: &[TGroup], fonts: &Fonts) -> f32 {
 fn draw_group(canvas: &mut Canvas, cx0: f32, cxr: f32, y: f32, g: &TGroup, accent: [u8; 3], pct_col: f32, fonts: &Fonts) -> f32 {
     let val_right = cxr - pct_col - 6.0;
     let gacc = [accent[0], accent[1], accent[2], 255];
-    let hb = y + 12.0;
+    let hb = y + 10.5;
     fill_rounded_rect(canvas, cx0 * FS, (hb - 7.2) * FS, 6.0 * FS, 6.0 * FS, 1.8 * FS, gacc);
     draw_baseline(canvas, &fonts.tok_t, cx0 + 13.0, hb, &g.head.label, INK);
     draw_right_baseline(canvas, &fonts.tok_v, val_right, hb, &g.head.value, INK);
     draw_right_baseline(canvas, &fonts.item_p, cxr, hb, &g.head.note, MUTED);
 
-    let bar_y = y + 21.0;
+    let bar_y = y + 18.0;
     let bar_h = 4.0;
     fill_rounded_rect(canvas, cx0 * FS, bar_y * FS, (cxr - cx0) * FS, bar_h * FS, (bar_h * 0.5) * FS, [255, 255, 255, 26]);
     let frac = parse_pct(&g.head.note).clamp(0.0, 1.0);
@@ -964,7 +982,7 @@ fn draw_group(canvas: &mut Canvas, cx0: f32, cxr: f32, y: f32, g: &TGroup, accen
         fill_rounded_rect(canvas, cx0 * FS, bar_y * FS, fw * FS, bar_h * FS, (bar_h * 0.5) * FS, gacc);
     }
 
-    let mut iy = y + 33.0;
+    let mut iy = y + GROUP_HEAD_H;
     for it in &g.items {
         let base = iy + 13.6;
         let icc = accent_for_label(&it.label);
@@ -975,7 +993,7 @@ fn draw_group(canvas: &mut Canvas, cx0: f32, cxr: f32, y: f32, g: &TGroup, accen
         draw_right_baseline(canvas, &fonts.item_p, cxr, base, &it.note, MUTED);
         iy += TOK_ITEM_H;
     }
-    33.0 + g.items.len() as f32 * TOK_ITEM_H
+    GROUP_HEAD_H + g.items.len() as f32 * TOK_ITEM_H
 }
 
 fn draw_token_section(canvas: &mut Canvas, x0: f32, xr: f32, y: f32, inner_w: f32, groups: &[TGroup], fonts: &Fonts, geo: &Geo) {
@@ -1063,7 +1081,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
         let bal_h = if balances.is_empty() {
             0.0
         } else {
-            geo.bal_gap_top + balance_strip_height(&balances, &fonts, inner_w)
+            geo.bal_gap_top + balance_strip_height(&balances, &fonts, inner_w, geo)
         };
         let tok_h = token_section_height(&groups, inner_w, geo);
         (grid_h, bal_h, tok_h)
@@ -1126,7 +1144,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
         draw_right_baseline(&mut canvas, &fonts.foot, xr, label_base, &model.footer, MUTED);
     }
     cy += HEADER_LABEL_H;
-    let big_base = cy + 38.0;
+    let big_base = cy + 36.0;
     draw_baseline(&mut canvas, &fonts.big, x0 - 1.0, big_base, &big_num, INK);
     let num_w = measure(&fonts.big, &big_num);
     if !big_unit.is_empty() {
@@ -1135,7 +1153,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     cy += HEADER_BIG_H;
     cy += geo.div_gap_top;
     fill_rect(&mut canvas, x0 * FS, cy * FS, inner_w * FS, 1.0 * FS, [255, 255, 255, 26]);
-    cy += 1.0 + HEADER_DIV_GAP_BOT;
+    cy += 1.0 + geo.div_gap_bot;
 
     // 订阅网格（独占整行的卡片按整行宽度画）
     if n_grid > 0 {
@@ -1156,7 +1174,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     // 余额/积分：紧凑条目，一行摆完，不占大胶囊
     if !balances.is_empty() {
         cy += geo.bal_gap_top;
-        cy += draw_balance_strip(&mut canvas, x0, cy, inner_w, &balances, &fonts);
+        cy += draw_balance_strip(&mut canvas, x0, cy, inner_w, &balances, &fonts, &geo);
     }
 
     // 今日 Token 明细
@@ -1322,7 +1340,14 @@ mod tests {
         let grid_n = model.blocks.iter().filter(|b| b.kind == "normal").count();
         let expect_w = (card_width(grid_cols(grid_n)) + M_LEFT + M_RIGHT).round() as u32;
         assert_eq!(cv.w, expect_w);
-        assert!(cv.h > 300);
+        // 高度自适应：样例内容应落在目标高度附近（不是越压越高，也不是压过头）
+        let th = TIP_TARGET_H;
+        assert!(
+            (cv.h as f32) >= th - 40.0 && (cv.h as f32) <= th + 40.0,
+            "card height should stay near the {}px target, got {}",
+            th,
+            cv.h
+        );
         // 四角透明、卡片内部全部不透明
         assert_eq!(cv.get(0, 0)[3], 0);
         assert_eq!(cv.get(cv.w as i32 - 1, cv.h as i32 - 1)[3], 0);
