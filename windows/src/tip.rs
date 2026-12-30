@@ -11,7 +11,7 @@
 //! 约束：卡片内部最终像素 alpha 一律为 255（分层窗口半透明洞的历史坑）；
 //! 仅卡片外圈的柔和投影使用 alpha < 255，画在透明像素上，预乘合成干净。
 
-use crate::canvas::{downsample, fill_circle, fill_rect, fill_rounded_rect, stroke_rounded_rect, Canvas};
+use crate::canvas::{downsample, fill_rect, fill_rounded_rect, stroke_rounded_rect, Canvas};
 use crate::font::{FontCache, LoadedFont};
 use crate::icons::draw_brand_icon_ss as draw_brand_icon;
 use crate::model::{TipBlock, TipModel, TipRow};
@@ -40,8 +40,7 @@ const PAD_BOTTOM: f32 = 18.0;
 
 const HEADER_LABEL_H: f32 = 18.0;
 const HEADER_BIG_H: f32 = 46.0;
-const HEADER_SUB_H: f32 = 18.0;
-const HEADER_DIV_GAP_TOP: f32 = 12.0;
+const HEADER_DIV_GAP_TOP: f32 = 16.0;
 const HEADER_DIV_GAP_BOT: f32 = 14.0;
 
 const GRID_GAP_X: f32 = 14.0;
@@ -121,7 +120,6 @@ struct Fonts<'a> {
     ai: LoadedFont<'a>,
     big: LoadedFont<'a>,
     unit: LoadedFont<'a>,
-    subline: LoadedFont<'a>,
     foot: LoadedFont<'a>,
     title: LoadedFont<'a>,
     metric: LoadedFont<'a>,
@@ -150,7 +148,6 @@ impl<'a> Fonts<'a> {
             ai: fc.get_semibold(13.0, SS_TIP),
             big: fc.get_bold(40.0, SS_TIP),
             unit: fc.get_semibold(15.0, SS_TIP),
-            subline: fc.get(11.5, SS_TIP),
             foot: fc.get(11.0, SS_TIP),
             title: fc.get_bold(13.5, SS_TIP),
             metric: fc.get_bold(14.5, SS_TIP),
@@ -895,15 +892,8 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
         Some(tb) if !tb.headline.is_empty() => split_headline(&tb.headline),
         _ => ("—".to_string(), String::new()),
     };
-    let mut sub_parts: Vec<String> = Vec::new();
-    if let Some(tb) = token_block {
-        for r in &tb.rows {
-            if r.is_group {
-                sub_parts.push(format!("{} {}", r.label, r.value));
-            }
-        }
-    }
-    let subline = if sub_parts.is_empty() { String::new() } else { format!("今日 Token · {}", sub_parts.join(" · ")) };
+    // 头部不再重复「今日 Token · 各调用端小计」：
+    // 卡片底部的「今日 Token 明细」已经把同样的数字列了一遍。
 
     // 网格分行：列数随额度卡数量自适应；最后一行只剩一张时让它独占整行
     let n_grid = grid_blocks.len();
@@ -936,7 +926,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
 
     // 总高度
     let mut y = M_TOP + PAD_TOP;
-    y += HEADER_LABEL_H + HEADER_BIG_H + HEADER_SUB_H + HEADER_DIV_GAP_TOP + 1.0 + HEADER_DIV_GAP_BOT;
+    y += HEADER_LABEL_H + HEADER_BIG_H + HEADER_DIV_GAP_TOP + 1.0 + HEADER_DIV_GAP_BOT;
     if n_grid > 0 {
         y += grid_h;
     }
@@ -967,12 +957,6 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
         draw_baseline(&mut canvas, &fonts.unit, x0 + num_w + 7.0, big_base, &big_unit, [196, 204, 232, 255]);
     }
     cy += HEADER_BIG_H;
-    if !subline.is_empty() {
-        let sub_base = cy + 13.0;
-        fill_circle(&mut canvas, (x0 + 3.0) * FS, (sub_base - 4.2) * FS, 3.0 * FS, [255, 174, 87, 255]);
-        draw_baseline(&mut canvas, &fonts.subline, x0 + 12.0, sub_base, &subline, INK2);
-    }
-    cy += HEADER_SUB_H;
     cy += HEADER_DIV_GAP_TOP;
     fill_rect(&mut canvas, x0 * FS, cy * FS, inner_w * FS, 1.0 * FS, [255, 255, 255, 26]);
     cy += 1.0 + HEADER_DIV_GAP_BOT;

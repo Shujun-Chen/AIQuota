@@ -78,6 +78,7 @@ pub fn fill_mask<F: Fn(f32, f32) -> bool>(canvas: &mut Canvas, bbox: (f32, f32, 
 }
 
 /// 实心圆。
+#[allow(dead_code)]
 pub fn fill_circle(canvas: &mut Canvas, cx: f32, cy: f32, r: f32, color: [u8; 4]) {
     fill_mask(
         canvas,
