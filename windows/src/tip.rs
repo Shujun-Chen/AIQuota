@@ -53,7 +53,7 @@ const TILE_HEADER_H: f32 = 22.0;
 const TILE_HEADER_GAP: f32 = 8.0;
 const TILE_BAND_H: f32 = 36.0;
 /// 7 日用量折线图的高度（逻辑像素）。
-const SPARK_H: f32 = 24.0;
+const SPARK_H: f32 = 16.0;
 const TILE_EXTRA_H: f32 = 18.0;
 const TILE_LINE_H: f32 = 14.5;
 
