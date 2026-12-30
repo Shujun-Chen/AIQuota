@@ -1139,7 +1139,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     // 头部
     let mut cy = M_TOP + geo.pad_top;
     let label_base = cy + 13.5;
-    draw_baseline(&mut canvas, &fonts.ai, x0, label_base, "AI 用量", [206, 214, 238, 255]);
+    draw_baseline(&mut canvas, &fonts.ai, x0, label_base, "今日用量", [206, 214, 238, 255]);
     if !model.footer.is_empty() {
         draw_right_baseline(&mut canvas, &fonts.foot, xr, label_base, &model.footer, MUTED);
     }
