@@ -375,37 +375,11 @@ pub fn build_tooltip(
             model.blocks.push(block);
         }
 
-        // 今日 Token 块：总量在标题右侧；下面按「调用端 → 模型/供应商」两级分组，
-        // 备注列显示占总量的百分比，数值列统一右对齐。
+        // 今日 Token 块：按要求只保留最上面的总计，
+        // 「调用端 → 模型」的明细统计整块去掉（不再生成明细行）。
         if let Some(t) = tokens {
             if t.total > 0 {
-                let mut rows: Vec<TipRow> = Vec::new();
-                for g in &t.groups {
-                    if g.subtotal <= 0 {
-                        continue;
-                    }
-                    rows.push(TipRow {
-                        label: g.source.clone(),
-                        value: fmt_tok(g.subtotal),
-                        note: format!("{:.0}%", g.subtotal as f64 / t.total as f64 * 100.0),
-                        used: None,
-                        fill: None,
-                        is_group: true,
-                    });
-                    for (label, n) in &g.items {
-                        if *n <= 0 {
-                            continue;
-                        }
-                        rows.push(TipRow {
-                            label: label.clone(),
-                            value: fmt_tok(*n),
-                            note: format!("{:.0}%", *n as f64 / t.total as f64 * 100.0),
-                            used: None,
-                            fill: None,
-                            is_group: false,
-                        });
-                    }
-                }
+                let rows: Vec<TipRow> = Vec::new();
                 model.blocks.push(TipBlock {
                     title: "今日 Token".into(),
                     icon: String::new(),
