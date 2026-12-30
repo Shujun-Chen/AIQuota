@@ -1,22 +1,26 @@
 import SwiftUI
+import AppKit
 
-// Dark gradient detail card — visual 1:1 port of windows/src/tip.rs (width 480).
+// Dark gradient detail card — mirrors windows/src/tip.rs:
+// 头部「今日用量」= 当天 token 总量，明细不再在卡片里重复，只留额度卡 + 余额行。
 struct TipCardView: View {
     let model: TipModel
 
     private let cardW: CGFloat = 430
+    // 额度卡内小字可用宽度：((430 - 内边距 32 - 列间距 10) / 2) - 卡片内边距 24
+    private let noteWidth: CGFloat = 170
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Rectangle().fill(Color.white.opacity(0.10)).frame(height: 1)
-                .padding(.top, 9).padding(.bottom, 9)
+                .padding(.top, 12).padding(.bottom, 10)
 
             let grids = model.gridBlocks
             if !grids.isEmpty {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                     ForEach(grids) { blk in
-                        SubscriptionTile(blk: blk)
+                        SubscriptionTile(blk: blk, noteWidth: noteWidth)
                     }
                 }
             }
@@ -35,12 +39,7 @@ struct TipCardView: View {
                     .foregroundStyle(TipPalette.muted)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.top, grids.isEmpty ? 0 : 5)
-            }
-
-            if !model.tokenGroups.isEmpty {
-                tokenSection
-                    .padding(.top, grids.isEmpty && model.balanceBlocks.isEmpty ? 0 : 10)
+                    .padding(.top, grids.isEmpty ? 0 : 8)
             }
         }
         .padding(.horizontal, 16)
@@ -48,15 +47,19 @@ struct TipCardView: View {
         .padding(.bottom, 12)
         .frame(width: cardW, alignment: .leading)
         .glassEffect(
-            .regular.tint(Color(red: 15/255, green: 22/255, blue: 52/255).opacity(0.35)),
+            .regular.tint(Color(red: 13/255, green: 19/255, blue: 46/255).opacity(0.55)),
             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(red: 13/255, green: 19/255, blue: 46/255).opacity(0.82))
         )
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("AI 用量")
+                Text("今日用量")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color(red: 206/255, green: 214/255, blue: 238/255))
                 Spacer()
@@ -64,7 +67,7 @@ struct TipCardView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(TipPalette.muted)
             }
-            .frame(height: 16)
+            .frame(height: 15)
 
             HStack(alignment: .lastTextBaseline, spacing: 7) {
                 Text(model.bigNumber.0)
@@ -76,61 +79,50 @@ struct TipCardView: View {
                     .foregroundStyle(Color(red: 196/255, green: 204/255, blue: 232/255))
             }
             .padding(.top, 1)
-            .frame(height: 38, alignment: .bottom)
-
-            HStack(spacing: 6) {
-                if !model.tokenSubline.isEmpty {
-                    Circle().fill(TipPalette.accent(for: "kimi")).frame(width: 6, height: 6)
-                    Text(model.tokenSubline)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(TipPalette.ink2)
-                        .lineLimit(1)
-                } else {
-                    Text("正在统计今日 Token…")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(TipPalette.muted)
-                }
-            }
-            .frame(height: 20, alignment: .bottom)
+            .frame(height: 42, alignment: .bottom)
         }
     }
-
-    private var tokenSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Rectangle().fill(Color.white.opacity(0.10)).frame(height: 1).padding(.bottom, 9)
-            HStack {
-                Text("今日 Token 明细")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(TipPalette.ink2)
-                Spacer()
-                Text("按调用端占比")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(TipPalette.muted)
-            }
-            .frame(height: 16)
-            .padding(.bottom, 6)
-
-            let groups = model.tokenGroups
-            if groups.count <= 2 {
-                HStack(alignment: .top, spacing: 16) {
-                    ForEach(Array(groups.enumerated()), id: \.offset) { idx, g in
-                        TokenGroupView(group: g, accent: TipPalette.groupAccent(idx), total: model.tokenStats?.total ?? 1)
-                    }
-                }
-            } else {
-                VStack(spacing: 10) {
-                    ForEach(Array(groups.enumerated()), id: \.offset) { idx, g in
-                        TokenGroupView(group: g, accent: TipPalette.groupAccent(idx), total: model.tokenStats?.total ?? 1)
-                    }
-                }
-            }
-        }
-    }
-
 }
 
 private struct SubscriptionTile: View {
     let blk: TipBlock
+    let noteWidth: CGFloat
+
+    private var barRows: [TipRow] { blk.rows.filter { $0.fill != nil } }
+    private var extraRows: [TipRow] { blk.rows.filter { $0.fill == nil } }
+    private var hasSpark: Bool { blk.series.contains(where: { $0 > 0 }) }
+
+    private struct NoteLine {
+        let text: String
+        let size: CGFloat
+        let height: CGFloat
+    }
+
+    // 小字自适应：优先整行排下，字号逐级下调（9.5 → 9.0 → 8.5），实在放不下才折两行。
+    private func noteMetrics(_ text: String) -> (size: CGFloat, lines: Int) {
+        for size in [CGFloat(9.5), 9.0, 8.5] {
+            let w = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width
+            if w <= noteWidth { return (size, 1) }
+        }
+        return (8.5, 2)
+    }
+
+    private var noteLines: [NoteLine] {
+        Array(blk.lines.prefix(3)).map { text in
+            let m = noteMetrics(text)
+            return NoteLine(text: text, size: m.size, height: m.lines == 1 ? 14.5 : 24)
+        }
+    }
+
+    private var tileHeight: CGFloat {
+        var h: CGFloat = 12 + 19 + 8          // 上留白 + 标题行 + 标题下留白
+        if !barRows.isEmpty { h += 6 + 35 }  // 窗口条（标签 13 + 条 4 + 重置 12 + 间距 6）
+        if !extraRows.isEmpty { h += (barRows.isEmpty ? 0 : 2) + CGFloat(extraRows.count) * 15 }
+        let notes = noteLines
+        if !notes.isEmpty { h += (barRows.isEmpty && extraRows.isEmpty ? 0 : 2) + notes.reduce(0) { $0 + $1.height } }
+        if hasSpark { h += 6 + 16 }
+        return h + 12
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -160,23 +152,28 @@ private struct SubscriptionTile: View {
                         .foregroundStyle(TipPalette.statusInk(blk.headlineUsed))
                 }
             }
-            .frame(height: 22)
+            .frame(height: 19)
 
-            let barRows = blk.rows.filter { $0.fill != nil }
             if !barRows.isEmpty {
-                HStack(spacing: 8) {
+                let compact = barRows.count >= 3
+                HStack(spacing: compact ? 5 : 10) {
                     ForEach(barRows) { row in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 2) {
                                 Text(row.label)
-                                    .font(.system(size: 11))
+                                    .font(.system(size: compact ? 10.5 : 11))
                                     .foregroundStyle(TipPalette.ink2)
-                                Spacer()
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
                                 Text(row.value)
-                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .font(.system(size: compact ? 11 : 11.5, weight: .semibold))
                                     .monospacedDigit()
                                     .foregroundStyle(TipPalette.statusInk(row.used))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .layoutPriority(1)
                             }
+                            .frame(height: 13)
                             GeometryReader { geo in
                                 ZStack(alignment: .leading) {
                                     Capsule().fill(Color.white.opacity(0.12))
@@ -185,57 +182,56 @@ private struct SubscriptionTile: View {
                                         .frame(width: max(geo.size.height, geo.size.width * min(max(row.fill ?? 0, 0), 100) / 100))
                                 }
                             }
-                            .frame(height: 4.5)
-                            if !row.note.isEmpty {
-                                Text(row.note == "已重置" ? "已重置" : row.note)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(TipPalette.muted)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                            } else {
-                                Text(" ").font(.system(size: 10))
-                            }
+                            .frame(height: 4)
+                            Text(row.note.isEmpty ? " " : row.note)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(TipPalette.muted)
+                                .lineLimit(1)
+                                .frame(height: 12, alignment: .top)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .padding(.top, 8)
+                .padding(.top, 6)
             }
 
-            let extraRows = blk.rows.filter { $0.fill == nil }
             if !extraRows.isEmpty {
-                VStack(spacing: 2) {
+                VStack(spacing: 0) {
                     ForEach(extraRows) { row in
                         HStack {
                             Text(row.label).font(.system(size: 11)).foregroundStyle(TipPalette.muted)
                             Spacer()
                             Text(row.value).font(.system(size: 11.5, weight: .medium)).monospacedDigit().foregroundStyle(TipPalette.ink)
                         }
-                        .frame(height: 18)
+                        .frame(height: 15)
                     }
                 }
-                .padding(.top, barRows.isEmpty ? 4 : 4)
+                .padding(.top, barRows.isEmpty ? 4 : 2)
             }
 
-            let lines = Array(blk.lines.prefix(3))
-            if !lines.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(lines, id: \.self) { ln in
-                        Text(ln)
-                            .font(.system(size: 10))
+            let notes = noteLines
+            if !notes.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(notes.indices, id: \.self) { i in
+                        Text(notes[i].text)
+                            .font(.system(size: notes[i].size))
                             .foregroundStyle(TipPalette.muted)
-                            .lineLimit(2)
+                            .lineLimit(notes[i].height > 14.5 ? 2 : 1)
                             .fixedSize(horizontal: false, vertical: true)
+                            .frame(height: notes[i].height, alignment: .top)
                     }
                 }
-                .padding(.top, (barRows.isEmpty && extraRows.isEmpty) ? 4 : 4)
+                .padding(.top, (barRows.isEmpty && extraRows.isEmpty) ? 4 : 2)
             }
 
-            Spacer(minLength: 6)
-            UsageSparkline(series: blk.series)
+            if hasSpark {
+                UsageSparkline(series: blk.series)
+                    .padding(.top, 6)
+            }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(height: 138, alignment: .top)
+        .padding(.vertical, 12)
+        .frame(height: tileHeight, alignment: .top)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.white.opacity(0.045))
@@ -291,48 +287,6 @@ private struct UsageSparkline: View {
             }
         }
         .frame(height: 16)
-        .accessibilityLabel("本月每日用量折线")
-    }
-}
-
-
-private struct TokenGroupView: View {
-    let group: TokenGroup
-    let accent: Color
-    let total: Int64
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                RoundedRectangle(cornerRadius: 1.8).fill(accent).frame(width: 6, height: 6)
-                Text(group.source).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(TipPalette.ink)
-                Spacer()
-                Text(WidgetFormatters.fmtToken(group.subtotal)).font(.system(size: 11.5, weight: .semibold)).monospacedDigit().foregroundStyle(TipPalette.ink)
-                Text(WidgetFormatters.tokenPct(group.subtotal, total)).font(.system(size: 10.5)).monospacedDigit().foregroundStyle(TipPalette.muted).frame(minWidth: 28, alignment: .trailing)
-            }
-            .frame(height: 16)
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.10))
-                    Capsule().fill(accent).frame(width: max(geo.size.height, geo.size.width * CGFloat(Double(group.subtotal) / Double(max(total, 1)))))
-                }
-            }
-            .frame(height: 4)
-            .padding(.top, 5).padding(.bottom, 8)
-
-            VStack(spacing: 0) {
-                ForEach(group.items.prefix(4), id: \.label) { it in
-                    HStack {
-                        RoundedRectangle(cornerRadius: 1.5).fill(TipPalette.accentForLabel(it.label)).frame(width: 5, height: 5)
-                        Text(it.label).font(.system(size: 11)).foregroundStyle(TipPalette.ink2)
-                        Spacer()
-                        Text(WidgetFormatters.fmtToken(it.count)).font(.system(size: 11)).monospacedDigit().foregroundStyle(TipPalette.ink)
-                        Text(WidgetFormatters.tokenPct(it.count, total)).font(.system(size: 10.5)).monospacedDigit().foregroundStyle(TipPalette.muted).frame(minWidth: 28, alignment: .trailing)
-                    }
-                    .frame(height: 19.5)
-                }
-            }
-        }
+        .accessibilityLabel("近 7 日每日用量折线")
     }
 }

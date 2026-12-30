@@ -327,7 +327,7 @@ enum TokenCollector {
         out[label, default: 0] += sum
     }
 
-    // ---- Monthly per-provider daily usage series (for the tip-card sparkline) ----
+    // ---- Daily per-provider usage series (for the tip-card sparkline) ----
 
     private static func bestDBPath() -> String? {
         var best: (String, Int64)? = nil
@@ -347,54 +347,60 @@ enum TokenCollector {
         return best?.0
     }
 
-    /// Per-provider daily token totals for the current month so far.
-    /// Key = provider label ("Kimi" / "MiniMax" / ...); value indexed by day-of-month - 1.
-    static func collectMonthlySeries() -> [String: [Int64]] {
-        let cal = Calendar.current
-        let now = Date()
-        guard let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: now)) else { return [:] }
-        let startMs = Int64(monthStart.timeIntervalSince1970 * 1000)
-        let dayCount = cal.component(.day, from: now)
-        guard dayCount >= 1 else { return [:] }
+    /// 近 N 日（默认 7 天）每个 provider 的每日 token 总量。
+    /// key = provider 标签（"Kimi" / "MiniMax" / ...）；value 索引 0 = 最早一天，末位 = 今天。
+    /// 口径与 Windows 端 windows/src/tokens.rs 的 collect_token_series 一致。
+    static func collectDailySeries(days: Int = 7) -> [String: [Int64]] {
+        let n = max(days, 1)
+        let offMs = Int64(TimeZone.current.secondsFromGMT()) * 1000
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let todayIdx = (nowMs + offMs) / 86_400_000
         var out: [String: [Int64]] = [:]
 
-        // MCode runtime DB: group by local-time day of month
+        func push(_ label: String, _ dayIdx: Int64, _ tokens: Int64) {
+            guard tokens > 0 else { return }
+            let pos = todayIdx - dayIdx          // 0 = 今天
+            guard pos >= 0, pos < Int64(n) else { return }
+            let idx = n - 1 - Int(pos)            // 最早在前
+            var arr = out[label] ?? Array(repeating: 0, count: n)
+            arr[idx] += tokens
+            out[label] = arr
+        }
+
+        let windowStart = (todayIdx - Int64(n) + 1) * 86_400_000 - offMs
+
+        // MCode 账本：一次 SQL 按（本地天, 模型）聚合
         if let path = bestDBPath(), let db = openReadOnly(path) {
             let sql = """
-            SELECT CAST(strftime('%d', ts/1000, 'unixepoch', 'localtime') AS INTEGER),
-                   model,
+            SELECT ((ts + ?2) / 86400000) AS day, model,
                    SUM(coalesce(input_tokens,0)+coalesce(output_tokens,0)+coalesce(reasoning_tokens,0)+coalesce(cache_read_tokens,0)+coalesce(cache_write_tokens,0))
-            FROM local_runtime_token_usage WHERE ts >= ?1 GROUP BY 1, 2
+            FROM local_runtime_token_usage WHERE ts >= ?1 GROUP BY day, model
             """
             var stmt: OpaquePointer?
             if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_int64(stmt, 1, startMs)
+                sqlite3_bind_int64(stmt, 1, windowStart)
+                sqlite3_bind_int64(stmt, 2, offMs)
                 while sqlite3_step(stmt) == SQLITE_ROW {
-                    let day = Int(sqlite3_column_int64(stmt, 0))
+                    let day = sqlite3_column_int64(stmt, 0)
                     let model = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
                     let total = sqlite3_column_int64(stmt, 2)
-                    guard total > 0, day >= 1, day <= dayCount else { continue }
-                    let label = providerLabel(fromModel: model)
-                    var arr = out[label] ?? Array(repeating: 0, count: dayCount)
-                    arr[day - 1] += total
-                    out[label] = arr
+                    guard total > 0 else { continue }
+                    push(providerLabel(fromModel: model), day, total)
                 }
             }
             sqlite3_finalize(stmt)
             sqlite3_close(db)
         }
 
-        // Kimi Code wire logs: same records, bucketed per day
-        for (label, arr) in kimiCodeMonthlyTokens(startMs: startMs, dayCount: dayCount) {
-            var cur = out[label] ?? Array(repeating: 0, count: dayCount)
-            for (i, v) in arr.enumerated() where i < dayCount { cur[i] += v }
-            out[label] = cur
+        // Kimi Code 桌面端日志：同一批 usage.record，按本地天聚合
+        for (label, dayIdx, tokens) in kimiCodeTokensByDay(startMs: windowStart, offMs: offMs) {
+            push(label, dayIdx, tokens)
         }
         return out
     }
 
-    private static func kimiCodeMonthlyTokens(startMs: Int64, dayCount: Int) -> [String: [Int64]] {
-        var out: [String: [Int64]] = [:]
+    private static func kimiCodeTokensByDay(startMs: Int64, offMs: Int64) -> [(String, Int64, Int64)] {
+        var agg: [String: Int64] = [:]
         let root = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".kimi-code/sessions")
         let files = collectWireFiles(in: root, depth: 6)
         for f in files {
@@ -411,18 +417,24 @@ enum TokenCollector {
                 while let nl = buffer.firstIndex(of: 0x0A) {
                     let lineData = buffer.subdata(in: 0..<nl)
                     buffer.removeSubrange(0...nl)
-                    processLineMonthly(lineData, startMs: startMs, dayCount: dayCount, into: &out)
+                    processLineByDay(lineData, startMs: startMs, offMs: offMs, into: &agg)
                 }
                 if buffer.count > 4 * 1024 * 1024 {
                     if let lastNl = buffer.lastIndex(of: 0x0A) { buffer.removeSubrange(0..<lastNl) } else { buffer.removeAll() }
                 }
             }
-            if !buffer.isEmpty { processLineMonthly(buffer, startMs: startMs, dayCount: dayCount, into: &out) }
+            if !buffer.isEmpty { processLineByDay(buffer, startMs: startMs, offMs: offMs, into: &agg) }
+        }
+        var out: [(String, Int64, Int64)] = []
+        for (key, value) in agg {
+            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+            guard parts.count == 2, let day = Int64(parts[1]) else { continue }
+            out.append((parts[0], day, value))
         }
         return out
     }
 
-    private static func processLineMonthly(_ data: Data, startMs: Int64, dayCount: Int, into out: inout [String: [Int64]]) {
+    private static func processLineByDay(_ data: Data, startMs: Int64, offMs: Int64, into out: inout [String: Int64]) {
         guard data.count > 0, data.range(of: Data("usage.record".utf8)) != nil else { return }
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               obj["type"] as? String == "usage.record",
@@ -435,12 +447,9 @@ enum TokenCollector {
             sum += (u[k] as? NSNumber)?.int64Value ?? 0
         }
         guard sum > 0 else { return }
-        let day = Calendar.current.component(.day, from: Date(timeIntervalSince1970: TimeInterval(ts) / 1000))
-        guard day >= 1, day <= dayCount else { return }
         let label = providerLabel(fromModel: model)
-        var arr = out[label] ?? Array(repeating: 0, count: dayCount)
-        arr[day - 1] += sum
-        out[label] = arr
+        let dayIdx = (ts + offMs) / 86_400_000
+        out["\(label)|\(dayIdx)", default: 0] += sum
     }
 }
 

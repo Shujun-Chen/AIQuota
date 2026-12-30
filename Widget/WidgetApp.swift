@@ -348,7 +348,8 @@ enum WidgetPreview {
 
         // 2. Tip preview with simulated subscriptions + REAL local token data from MCode/Kimi Code
         let realTokens = await Task.detached(priority: .userInitiated) { TokenCollector.collect() }.value
-        let model = TipModelBuilder.build(subscriptions: sampleSubs, tokens: realTokens, lastRefresh: Date())
+        let realSeries = await Task.detached(priority: .userInitiated) { TokenCollector.collectDailySeries(days: 7) }.value
+        let model = TipModelBuilder.build(subscriptions: sampleSubs, tokens: realTokens, lastRefresh: Date(), series: realSeries)
         let view = TipCardView(model: model)
         let host = NSHostingView(rootView: view)
         host.frame = NSRect(origin: .zero, size: CGSize(width: 480, height: 600))

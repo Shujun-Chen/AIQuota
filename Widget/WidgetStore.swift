@@ -13,9 +13,9 @@ final class WidgetStore: ObservableObject {
     private var inFlight = false
     // Cached previous successful snapshots keyed by ProviderID to preserve values on transient failures.
     private var lastGoodSnapshots: [ProviderID: Snapshot] = [:]
-    // Monthly per-provider daily usage series; rebuilt at most every 10 minutes.
-    private var monthlySeries: [String: [Int64]] = [:]
-    private var monthlyAt: Date? = nil
+    // Per-provider daily usage series (last 7 days); rebuilt at most every 10 minutes.
+    private var seriesCache: [String: [Int64]] = [:]
+    private var seriesAt: Date? = nil
 
     func start() {
         guard timer == nil else { return }
@@ -40,16 +40,16 @@ final class WidgetStore: ObservableObject {
         isRefreshing = true
         defer { isRefreshing = false; inFlight = false }
 
-        let needMonthly = monthlyAt == nil || Date().timeIntervalSince(monthlyAt!) > 600
+        let needSeries = seriesAt == nil || Date().timeIntervalSince(seriesAt!) > 600
         async let allRemote = Providers.fetchAllDisplayed()
         async let tokensTask = Task.detached(priority: .utility) { TokenCollector.collect() }.value
         async let odTask = OpenDesignPreflight.fetch()
-        async let monthlyTask = needMonthly ? Task.detached(priority: .utility) { TokenCollector.collectMonthlySeries() }.value : nil
+        async let seriesTask = needSeries ? Task.detached(priority: .utility) { TokenCollector.collectDailySeries(days: 7) }.value : nil
 
-        let (results, tok, od, monthlyNew) = await (allRemote, tokensTask, odTask, monthlyTask)
-        if let monthlyNew {
-            monthlySeries = monthlyNew
-            monthlyAt = Date()
+        let (results, tok, od, seriesNew) = await (allRemote, tokensTask, odTask, seriesTask)
+        if let seriesNew {
+            seriesCache = seriesNew
+            seriesAt = Date()
         }
         var adapted: [WidgetSubscription] = []
         for id in ProviderID.displayed {
@@ -77,6 +77,6 @@ final class WidgetStore: ObservableObject {
     }
 
     func rebuildTip() {
-        tipModel = TipModelBuilder.build(subscriptions: subscriptions, tokens: tokens, lastRefresh: lastRefresh, monthly: monthlySeries)
+        tipModel = TipModelBuilder.build(subscriptions: subscriptions, tokens: tokens, lastRefresh: lastRefresh, series: seriesCache)
     }
 }

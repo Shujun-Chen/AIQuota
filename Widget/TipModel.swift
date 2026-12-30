@@ -24,7 +24,7 @@ struct TipBlock: Identifiable {
     var headlineUsed: Double?
     var rows: [TipRow]
     var lines: [String]
-    var series: [Int64] = []   // daily token totals for the current month (sparkline)
+    var series: [Int64] = []   // 近 7 日每日 token 总量（折线图）
 }
 
 struct TipModel {
@@ -34,10 +34,6 @@ struct TipModel {
 
     var gridBlocks: [TipBlock] { blocks.filter { $0.kind != "token" && $0.kind != "balance" } }
     var balanceBlocks: [TipBlock] { blocks.filter { $0.kind == "balance" } }
-    var tokenGroups: [TokenGroup] {
-        guard let t = tokenStats else { return [] }
-        return t.groups.filter { $0.subtotal > 0 }
-    }
     var tokenStats: TokenStats?
     var bigNumber: (String, String) {
         guard let s = tokenStats, s.total > 0 else { return ("—", "tokens") }
@@ -48,10 +44,6 @@ struct TipModel {
             }
         }
         return (text, "tokens")
-    }
-    var tokenSubline: String {
-        let heads = tokenGroups.map { "\($0.source) \(WidgetFormatters.fmtToken($0.subtotal))" }
-        return heads.isEmpty ? "" : "今日 Token · " + heads.joined(separator: " · ")
     }
 }
 
@@ -161,7 +153,7 @@ enum TipPalette {
 }
 
 enum TipModelBuilder {
-    static func build(subscriptions: [WidgetSubscription], tokens: TokenStats?, lastRefresh: Date?, monthly: [String: [Int64]] = [:]) -> TipModel {
+    static func build(subscriptions: [WidgetSubscription], tokens: TokenStats?, lastRefresh: Date?, series: [String: [Int64]] = [:]) -> TipModel {
         var blocks: [TipBlock] = []
         for sub in subscriptions {
             var lines: [String] = []
@@ -229,21 +221,12 @@ enum TipModelBuilder {
                 headline: headline, headlineUsed: headlineUsed, rows: rows, lines: lines
             )
             if kind != "balance", let lb = seriesLabel {
-                block.series = monthly[lb] ?? []
+                block.series = series[lb] ?? []
             }
             blocks.append(block)
         }
 
-        if let t = tokens, t.total > 0 {
-            var rows: [TipRow] = []
-            for g in t.groups where g.subtotal > 0 {
-                rows.append(TipRow(label: g.source, value: WidgetFormatters.fmtToken(g.subtotal), note: WidgetFormatters.tokenPct(g.subtotal, t.total), used: nil, fill: nil, isGroup: true))
-                for it in g.items where it.count > 0 {
-                    rows.append(TipRow(label: it.label, value: WidgetFormatters.fmtToken(it.count), note: WidgetFormatters.tokenPct(it.count, t.total), used: nil, fill: nil, isGroup: false))
-                }
-            }
-            blocks.append(TipBlock(title: "今日 Token", icon: "", kind: "token", tag: "", subtitle: "", headline: WidgetFormatters.fmtToken(t.total), headlineUsed: nil, rows: rows, lines: []))
-        }
+        // 今日 Token 的「调用端 → 模型」明细不再进卡片：头部只留当天总量（与 Windows 端一致）。
 
         var footer = ""
         if let d = lastRefresh {
