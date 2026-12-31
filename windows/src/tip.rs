@@ -1156,17 +1156,20 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     let tile_w = (inner_w - GRID_GAP_X * (cols as f32 - 1.0)) / cols as f32;
     let tile_cw = tile_w - TILE_PAD_X * 2.0;
 
-    // 账户资产（余额/积分）并进标题右侧：标题区放不下时回退到底部紧凑条
-    let asset_entries = build_asset_entries(&balances);
-    let header_label_w = measure(&fonts.ai, "今日用量");
-    let assets_fit = !asset_entries.is_empty()
-        && header_label_w + 20.0 + asset_line_width(&asset_entries, &fonts) <= inner_w;
-
     // 头部文字
     let (big_num, big_unit) = match token_block {
         Some(tb) if !tb.headline.is_empty() => split_headline(&tb.headline),
         _ => ("—".to_string(), String::new()),
     };
+    // 今日用量大数字占掉的左边宽度：账户资产行要在它右边右对齐
+    let big_num_w = measure(&fonts.big, &big_num);
+    let big_unit_w = if big_unit.is_empty() { 0.0 } else { 7.0 + measure(&fonts.unit, &big_unit) };
+
+    // 账户资产（余额/积分）并进标题区、与「万 tokens」同一行：
+    // 这一行放不下时回退到底部紧凑条
+    let asset_entries = build_asset_entries(&balances);
+    let assets_fit = !asset_entries.is_empty()
+        && big_num_w + big_unit_w + 24.0 + asset_line_width(&asset_entries, &fonts) <= inner_w;
     // 头部不再重复「今日 Token · 各调用端小计」：
     // 卡片底部的「今日 Token 明细」已经把同样的数字列了一遍。
 
@@ -1277,16 +1280,15 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     let mut cy = M_TOP + geo.pad_top;
     let label_base = cy + 13.5;
     draw_baseline(&mut canvas, &fonts.ai, x0, label_base, "今日用量", [206, 214, 238, 255]);
-    // 标题右侧：账户资产（余额 / 积分）
-    if assets_fit {
-        draw_asset_line(&mut canvas, xr, label_base, &asset_entries, &fonts);
-    }
     cy += HEADER_LABEL_H;
     let big_base = cy + 36.0;
     draw_baseline(&mut canvas, &fonts.big, x0 - 1.0, big_base, &big_num, INK);
-    let num_w = measure(&fonts.big, &big_num);
     if !big_unit.is_empty() {
-        draw_baseline(&mut canvas, &fonts.unit, x0 + num_w + 7.0, big_base, &big_unit, [196, 204, 232, 255]);
+        draw_baseline(&mut canvas, &fonts.unit, x0 + big_num_w + 7.0, big_base, &big_unit, [196, 204, 232, 255]);
+    }
+    // 账户资产（余额 / 积分）：与「万 tokens」同一行，右对齐
+    if assets_fit {
+        draw_asset_line(&mut canvas, xr, big_base, &asset_entries, &fonts);
     }
     cy += HEADER_BIG_H;
     cy += geo.div_gap_top;
