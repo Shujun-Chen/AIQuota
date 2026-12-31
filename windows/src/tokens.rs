@@ -1,14 +1,18 @@
-//! 今日 Token 统计：读 MCode 自己的 SQLite 账本。
+//! 今日 Token 统计：读本地 harness（mavis）的 SQLite 账本。
 //!
-//! 与 Python 版 usage_widget.py 的 collect_daily_tokens 对应：
-//!   - 候选库 <dataDir>/v2/sqlite/runtime-state.sqlite，按 max(ts) 选最新活跃库
-//!   - 口径 = input + output + reasoning + cache_read + cache_write（含缓存读写）
-//!   - model 前缀映射到订阅标签
+//! 数据源（桌面端与 CLI 都要算进来）：
+//!   - 桌面端：指针文件指定的 dataDir 下 v2/sqlite/runtime-state.sqlite
+//!   - CLI（mcode 命令行）：默认 ~/.minimax 下同名账本（~/.mavis 是它的目录联接）
+//!   两个账本结构相同、互有重叠历史（迁移时会被复制一份），
+//!   所以按「行唯一键」跨库去重后累加，桌面端与 CLI 的用量合成一个总数。
+//!
+//! 口径 = input + output + reasoning + cache_read + cache_write（含缓存读写），
+//! model 前缀映射到订阅标签。
 
 use crate::mm_util::{data_dirs, now_ms};
 use crate::model::{TokenGroup, TokenStats};
 use rusqlite::{Connection, OpenFlags};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 const MCODE_TOKEN_PROVIDERS: [(&str, &str); 6] = [
@@ -64,28 +68,90 @@ fn open_ro(dsn: &str) -> Option<Connection> {
     Some(conn)
 }
 
-/// 选出最新活跃的账本（max(ts) 最大者）。
-fn pick_db(dirs: &[PathBuf]) -> Option<PathBuf> {
-    let mut best: Option<(i64, PathBuf)> = None;
+
+/// 一条用量记录的唯一键（跨账本去重用）。
+///
+/// 历史数据在迁移时会被复制到新账本，直接累加会重复计数，
+/// 所以按 (会话, 时刻, 模型, 五个 token 字段) 判重。
+type UsageKey = (String, i64, String, i64, i64, i64, i64, i64);
+
+/// 所有候选 harness 账本：桌面端 dataDir + CLI 默认的 ~/.minimax。
+///
+/// ~/.mavis 是 ~/.minimax 的目录联接，按真实路径去重后只算一份。
+fn harness_dbs(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut keys: Vec<PathBuf> = Vec::new();
     for p in candidate_dbs(dirs) {
-        let dsn = format!("file:{}?mode=ro", p.to_string_lossy().replace('\\', "/"));
+        let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if keys.iter().any(|k| *k == canon) {
+            continue;
+        }
+        keys.push(canon);
+        out.push(p);
+    }
+    out
+}
+
+/// 读一个账本里 ts >= start_ms 的用量行：
+/// 返回 (去重键, provider 标签, 本地日序号, token 数)。
+fn read_usage_rows(conn: &Connection, start_ms: i64) -> Vec<(UsageKey, String, i64, i64)> {
+    let sql = concat!(
+        "select session_id, ts, model, coalesce(input_tokens,0), coalesce(output_tokens,0),",
+        "coalesce(reasoning_tokens,0), coalesce(cache_read_tokens,0), coalesce(cache_write_tokens,0)",
+        " from local_runtime_token_usage where ts >= ?1"
+    );
+    let mut out: Vec<(UsageKey, String, i64, i64)> = Vec::new();
+    let mut stmt = match conn.prepare(sql) {
+        Ok(s) => s,
+        Err(_) => return out,
+    };
+    let rows = match stmt.query_map([start_ms], |r| {
+        let session_id: String = r.get(0)?;
+        let ts: i64 = r.get(1)?;
+        let model: Option<String> = r.get(2)?;
+        let i: i64 = r.get(3)?;
+        let o: i64 = r.get(4)?;
+        let re: i64 = r.get(5)?;
+        let cr: i64 = r.get(6)?;
+        let cw: i64 = r.get(7)?;
+        Ok((session_id, ts, model.unwrap_or_default(), i, o, re, cr, cw))
+    }) {
+        Ok(r) => r,
+        Err(_) => return out,
+    };
+    for row in rows.flatten() {
+        let (session_id, ts, model, i, o, re, cr, cw) = row;
+        let n = i + o + re + cr + cw;
+        if n <= 0 {
+            continue;
+        }
+        let label = provider_label(&model_provider(&model));
+        let day = local_day_index(ts);
+        out.push(((session_id, ts, model, i, o, re, cr, cw), label, day, n));
+    }
+    out
+}
+
+/// 汇总所有 harness 账本（桌面端 + CLI）里 ts >= start_ms 的用量。
+///
+/// 跨账本按行去重后累加，返回 (provider 标签, 本地日序号, token 数)。
+fn harness_usage(dirs: &[PathBuf], start_ms: i64) -> Vec<(String, i64, i64)> {
+    let mut seen: HashSet<UsageKey> = HashSet::new();
+    let mut agg: HashMap<(String, i64), i64> = HashMap::new();
+    for db in harness_dbs(dirs) {
+        let dsn = format!("file:{}?mode=ro", db.to_string_lossy().replace("\\", "/"));
         let conn = match open_ro(&dsn) {
             Some(c) => c,
             None => continue,
         };
-        let mx: Option<i64> = conn
-            .query_row("select max(ts) from local_runtime_token_usage", [], |r| r.get(0))
-            .ok()
-            .flatten();
-        let mx = match mx {
-            Some(v) => v,
-            None => continue,
-        };
-        if best.as_ref().map(|(v, _)| mx > *v).unwrap_or(true) {
-            best = Some((mx, p.clone()));
+        for (key, label, day, n) in read_usage_rows(&conn, start_ms) {
+            if !seen.insert(key) {
+                continue;
+            }
+            *agg.entry((label, day)).or_insert(0) += n;
         }
     }
-    best.map(|(_, p)| p)
+    agg.into_iter().map(|((label, day), n)| (label, day, n)).collect()
 }
 
 /// 今天 0 点的毫秒时间戳（本地时区）。
@@ -253,35 +319,10 @@ pub fn collect_token_series(days: i64, auth_dirs: &[String]) -> TokenSeries {
             let e = out.entry(label.to_string()).or_insert_with(|| vec![0.0; n]);
             e[idx] += tokens as f64;
         };
-        // MCode 账本：一次 SQL 按 (天, 模型) 聚合，有 ts 索引，毫秒级
-        if let Some(db) = pick_db(&data_dirs(auth_dirs)) {
-            let dsn = format!("file:{}?mode=ro", db.to_string_lossy().replace('\\', "/"));
-            if let Some(conn) = open_ro(&dsn) {
-                let start = (today - days + 1) * 86_400_000 - off_ms;
-                let sql = concat!(
-                    "select ((ts + ?2) / 86400000) as day, model, sum(coalesce(input_tokens,0)+coalesce(output_tokens,0)",
-                    "+coalesce(reasoning_tokens,0)+coalesce(cache_read_tokens,0)",
-                    "+coalesce(cache_write_tokens,0)) from local_runtime_token_usage ",
-                    "where ts >= ?1 group by day, model"
-                );
-                if let Ok(mut stmt) = conn.prepare(sql) {
-                    if let Ok(rows) = stmt.query_map([start, off_ms], |r| {
-                        let day: i64 = r.get(0)?;
-                        let model: String = r.get(1)?;
-                        let total: Option<i64> = r.get(2)?;
-                        Ok((day, model, total.unwrap_or(0)))
-                    }) {
-                        for row in rows.flatten() {
-                            let (day, model, total) = row;
-                            if total <= 0 {
-                                continue;
-                            }
-                            let label = provider_label(&model_provider(&model));
-                            push(&label, day, total);
-                        }
-                    }
-                }
-            }
+        // 本地 harness 账本：桌面端 + CLI 两个账本一起算（跨库按行去重）
+        let start_ms = (today - days + 1) * 86_400_000 - off_ms;
+        for (label, day, tokens) in harness_usage(&data_dirs(auth_dirs), start_ms) {
+            push(&label, day, tokens);
         }
         // Kimi Code 桌面端日志
         let start_ms = (today - days + 1) * 86_400_000 - off_ms;
@@ -300,30 +341,15 @@ fn mcode_total(per: &HashMap<String, i64>) -> i64 {
 /// 统计今日 token。
 pub fn collect_daily_tokens(auth_dirs: &[String]) -> Option<TokenStats> {
     let dirs = data_dirs(auth_dirs);
-    let db = pick_db(&dirs)?;
-    let dsn = format!("file:{}?mode=ro", db.to_string_lossy().replace('\\', "/"));
-    let conn = open_ro(&dsn)?;
     let start = day_start_ms();
-    let sql = concat!(
-        "select model, sum(coalesce(input_tokens,0)+coalesce(output_tokens,0)",
-        "+coalesce(reasoning_tokens,0)+coalesce(cache_read_tokens,0)",
-        "+coalesce(cache_write_tokens,0)) from local_runtime_token_usage ",
-        "where ts >= ?1 group by model"
-    );
-    let mut stmt = conn.prepare(sql).ok()?;
-    let rows = stmt.query_map([start], |r| {
-        let model: String = r.get(0)?;
-        let total: Option<i64> = r.get(1)?;
-        Ok((model, total.unwrap_or(0)))
-    }).ok()?;
+    let today = local_day_index(start);
+    // 本地 harness：桌面端与 CLI 的账本都算，合成一个总数（不区分来源）
     let mut mcode_per: HashMap<String, i64> = HashMap::new();
     let mut total_all: i64 = 0;
-    for row in rows.flatten() {
-        let (model, n) = row;
-        if n <= 0 {
+    for (label, day, n) in harness_usage(&dirs, start) {
+        if day != today || n <= 0 {
             continue;
         }
-        let label = provider_label(&model_provider(&model));
         *mcode_per.entry(label).or_insert(0) += n;
         total_all += n;
     }
