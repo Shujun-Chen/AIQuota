@@ -422,28 +422,7 @@ pub fn fetch_workbuddy(section: &Value) -> Result<Fetched, FetchError> {
         Some(v) if v >= 0.0 => v,
         _ => return Err(FetchError("积分接口未返回剩余积分".into())),
     };
-    let total: f64 = data
-        .get("Packages")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|p| num_field(p, &["CycleTotalCapacity"]))
-                .sum()
-        })
-        .unwrap_or(0.0);
-    let plan = str_field(data, &["SubscriptionPackageName"]).unwrap_or_default();
-    let mut desc: Vec<String> = Vec::new();
-    if !plan.is_empty() {
-        desc.push(plan);
-    }
-    if total > 0.0 {
-        desc.push(format!("共 {} 积分", total.round() as i64));
-    }
-    let notes = if desc.is_empty() {
-        Vec::new()
-    } else {
-        vec![desc.join(" · ")]
-    };
+    // 只报剩余积分，不再另起「套餐名 · 共 N 积分」的备注行（与余额条里的数字重复）。
     let balance = Balance {
         entries: vec![BalanceEntry {
             currency: "credits".into(),
@@ -458,9 +437,10 @@ pub fn fetch_workbuddy(section: &Value) -> Result<Fetched, FetchError> {
         balance: Some(balance),
         source: "api".into(),
         model: None,
-        notes,
+        notes: Vec::new(),
     })
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
