@@ -61,6 +61,16 @@ const TILE_LINE_H: f32 = 14.5;
 const BAL_GAP_TOP: f32 = 12.0;
 const BAL_LINE_H: f32 = 22.0;
 
+// 标题区右侧的账户资产行（余额/积分并进标题区）
+const ASSET_ICON: f32 = 12.0;
+const ASSET_GAP_NAME: f32 = 4.0;
+const ASSET_GAP_VAL: f32 = 8.0;
+const ASSET_SEP: f32 = 14.0;
+
+// 卡片最底部：更新时间（小字，右下角）
+const FOOT_GAP: f32 = 6.0;
+const FOOT_LINE_H: f32 = 12.0;
+
 const TOK_ITEM_H: f32 = 16.0;
 
 /// 悬停卡片的目标高度（整图高度，含外圈投影边距，逻辑像素）。
@@ -205,6 +215,8 @@ struct Fonts<'a> {
     item_p: LoadedFont<'a>,
     bal_l: LoadedFont<'a>,
     bal_v: LoadedFont<'a>,
+    asset_l: LoadedFont<'a>,
+    asset_v: LoadedFont<'a>,
 }
 
 impl<'a> Fonts<'a> {
@@ -213,7 +225,7 @@ impl<'a> Fonts<'a> {
             ai: fc.get_semibold(13.0, SS_TIP),
             big: fc.get_bold(40.0, SS_TIP),
             unit: fc.get_semibold(15.0, SS_TIP),
-            foot: fc.get(11.0, SS_TIP),
+            foot: fc.get(9.5, SS_TIP),
             title: fc.get_bold(13.5, SS_TIP),
             metric: fc.get_bold(14.5, SS_TIP),
             subtitle_s: fc.get_semibold(11.5, SS_TIP),
@@ -236,6 +248,8 @@ impl<'a> Fonts<'a> {
             item_p: fc.get(10.5, SS_TIP),
             bal_l: fc.get(11.5, SS_TIP),
             bal_v: fc.get_semibold(13.5, SS_TIP),
+            asset_l: fc.get(11.0, SS_TIP),
+            asset_v: fc.get_semibold(12.0, SS_TIP),
         }
     }
 }
@@ -907,6 +921,108 @@ fn draw_balance_strip(canvas: &mut Canvas, x0: f32, y: f32, inner_w: f32, balanc
     cy - y
 }
 
+// ── 标题区账户资产行（余额/积分） ──
+//
+// 余额与积分从卡片底部的横条挪到标题右侧：图标 + 账户名 + 数值，
+// 多条目之间用「·」分隔，整体右对齐。
+// 标题区放不下时自动回退到底部紧凑条（draw_balance_strip）。
+
+/// 资产行的一条：品牌图标、账户名、数值。
+struct AssetEntry<'a> {
+    icon: &'a str,
+    title: &'a str,
+    value: String,
+}
+
+/// 从余额/积分块里取出资产条目（数值 = 副标题 + 额外的非进度行）。
+fn build_asset_entries<'a>(balances: &[&'a TipBlock]) -> Vec<AssetEntry<'a>> {
+    let mut out = Vec::new();
+    for blk in balances {
+        let mut value = blk.subtitle.clone();
+        for row in blk.rows.iter().filter(|r| r.fill.is_none()) {
+            if !value.is_empty() {
+                value.push_str(" · ");
+            }
+            value.push_str(&row.label);
+            value.push(' ');
+            value.push_str(&row.value);
+        }
+        if blk.title.is_empty() && value.is_empty() {
+            continue;
+        }
+        out.push(AssetEntry {
+            icon: blk.icon.as_str(),
+            title: blk.title.as_str(),
+            value,
+        });
+    }
+    out
+}
+
+/// 资产行总宽度（逻辑像素）。
+fn asset_line_width(entries: &[AssetEntry], fonts: &Fonts) -> f32 {
+    let mut w = 0.0f32;
+    for (i, e) in entries.iter().enumerate() {
+        if i > 0 {
+            w += ASSET_SEP;
+        }
+        if !e.icon.is_empty() {
+            w += ASSET_ICON + ASSET_GAP_NAME;
+        }
+        w += measure(&fonts.asset_l, e.title);
+        if !e.value.is_empty() {
+            w += ASSET_GAP_VAL + measure(&fonts.asset_v, &e.value);
+        }
+    }
+    w
+}
+
+/// 画标题区右侧的资产行（右对齐到 right）。
+fn draw_asset_line(canvas: &mut Canvas, right: f32, baseline: f32, entries: &[AssetEntry], fonts: &Fonts) {
+    let mut x = right - asset_line_width(entries, fonts);
+    for (i, e) in entries.iter().enumerate() {
+        if i > 0 {
+            let dot_w = measure(&fonts.asset_l, "·");
+            draw_baseline(canvas, &fonts.asset_l, x + (ASSET_SEP - dot_w) * 0.5, baseline, "·", FAINT);
+            x += ASSET_SEP;
+        }
+        let acc = accent_for_kind(e.icon);
+        let acc_ink = [acc[0], acc[1], acc[2], 255];
+        if !e.icon.is_empty() {
+            draw_brand_icon(canvas, e.icon, x + ASSET_ICON * 0.5, baseline - 4.2, ASSET_ICON, ASSET_ICON, acc_ink, SS_TIP);
+            x += ASSET_ICON + ASSET_GAP_NAME;
+        }
+        draw_baseline(canvas, &fonts.asset_l, x, baseline, e.title, INK2);
+        x += measure(&fonts.asset_l, e.title);
+        if !e.value.is_empty() {
+            x += ASSET_GAP_VAL;
+            draw_baseline(canvas, &fonts.asset_v, x, baseline, &e.value, INK);
+            x += measure(&fonts.asset_v, &e.value);
+        }
+    }
+}
+
+/// 余额/积分的备注高度（标题区模式下，备注另起小字）。
+fn balance_notes_height(balances: &[&TipBlock], fonts: &Fonts, inner_w: f32, geo: &Geo) -> f32 {
+    let mut h = 0.0f32;
+    for blk in balances {
+        h += balance_notes(blk, fonts, inner_w - 24.0).len() as f32 * geo.line_h;
+    }
+    h
+}
+
+/// 画余额/积分的备注，返回占用高度。
+fn draw_balance_notes(canvas: &mut Canvas, x0: f32, y: f32, inner_w: f32, balances: &[&TipBlock], fonts: &Fonts, geo: &Geo) -> f32 {
+    let mut cy = y;
+    for blk in balances {
+        for (txt, ink) in balance_notes(blk, fonts, inner_w - 24.0) {
+            draw_baseline(canvas, &fonts.note, x0 + 2.0, cy + 10.5, &txt, ink);
+            cy += geo.line_h;
+        }
+    }
+    cy - y
+}
+
 // ── 今日 Token 明细 ──
 struct TGroup<'a> {
     head: &'a TipRow,
@@ -1040,6 +1156,12 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     let tile_w = (inner_w - GRID_GAP_X * (cols as f32 - 1.0)) / cols as f32;
     let tile_cw = tile_w - TILE_PAD_X * 2.0;
 
+    // 账户资产（余额/积分）并进标题右侧：标题区放不下时回退到底部紧凑条
+    let asset_entries = build_asset_entries(&balances);
+    let header_label_w = measure(&fonts.ai, "今日用量");
+    let assets_fit = !asset_entries.is_empty()
+        && header_label_w + 20.0 + asset_line_width(&asset_entries, &fonts) <= inner_w;
+
     // 头部文字
     let (big_num, big_unit) = match token_block {
         Some(tb) if !tb.headline.is_empty() => split_headline(&tb.headline),
@@ -1079,7 +1201,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
                 grid_h += geo.grid_gap_y;
             }
         }
-        let bal_h = if balances.is_empty() {
+        let bal_h = if balances.is_empty() || assets_fit {
             0.0
         } else {
             geo.bal_gap_top + balance_strip_height(&balances, &fonts, inner_w, geo)
@@ -1087,11 +1209,23 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
         let tok_h = token_section_height(&groups, inner_w, geo);
         (grid_h, bal_h, tok_h)
     };
+    // 余额备注（标题区模式下另起小字；底部紧凑条模式下已含在条内）
+    let notes_h = |geo: &Geo| -> f32 {
+        if balances.is_empty() || !assets_fit {
+            0.0
+        } else {
+            balance_notes_height(&balances, &fonts, inner_w, geo)
+        }
+    };
+    // 右下角更新时间行
+    let foot_h = if model.footer.is_empty() { 0.0 } else { FOOT_GAP + FOOT_LINE_H };
     let body_h = |geo: &Geo, g: f32, b: f32, t: f32| -> f32 {
         geo.pad_top + HEADER_LABEL_H + HEADER_BIG_H + geo.div_gap_top + 1.0 + geo.div_gap_bot
             + g
             + b
             + t
+            + notes_h(geo)
+            + foot_h
             + geo.pad_bottom
     };
     let geo_full = Geo::new(1.0);
@@ -1127,6 +1261,8 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     }
     y += bal_h;
     y += tok_h;
+    y += notes_h(&geo);
+    y += foot_h;
     y += geo.pad_bottom;
     let card_bottom = y;
     let card_h = card_bottom - M_TOP;
@@ -1141,8 +1277,9 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     let mut cy = M_TOP + geo.pad_top;
     let label_base = cy + 13.5;
     draw_baseline(&mut canvas, &fonts.ai, x0, label_base, "今日用量", [206, 214, 238, 255]);
-    if !model.footer.is_empty() {
-        draw_right_baseline(&mut canvas, &fonts.foot, xr, label_base, &model.footer, MUTED);
+    // 标题右侧：账户资产（余额 / 积分）
+    if assets_fit {
+        draw_asset_line(&mut canvas, xr, label_base, &asset_entries, &fonts);
     }
     cy += HEADER_LABEL_H;
     let big_base = cy + 36.0;
@@ -1172,8 +1309,8 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
         }
     }
 
-    // 余额/积分：紧凑条目，一行摆完，不占大胶囊
-    if !balances.is_empty() {
+    // 余额/积分：标题区放不下时才回退到底部紧凑条
+    if !balances.is_empty() && !assets_fit {
         cy += geo.bal_gap_top;
         cy += draw_balance_strip(&mut canvas, x0, cy, inner_w, &balances, &fonts, &geo);
     }
@@ -1181,6 +1318,18 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     // 今日 Token 明细
     if !groups.is_empty() {
         draw_token_section(&mut canvas, x0, xr, cy, inner_w, &groups, &fonts, &geo);
+        cy += tok_h;
+    }
+
+    // 余额/积分的备注（错误提示、到期提示等）：标题区模式下另起小字
+    if assets_fit && !balances.is_empty() {
+        cy += draw_balance_notes(&mut canvas, x0, cy, inner_w, &balances, &fonts, &geo);
+    }
+
+    // 右下角：更新时间（小字）
+    if !model.footer.is_empty() {
+        cy += FOOT_GAP;
+        draw_right_baseline(&mut canvas, &fonts.foot, xr, cy + FOOT_LINE_H - 3.0, &model.footer, FAINT);
     }
 
     // 外圈描边（1 逻辑像素白色微光）
@@ -1357,5 +1506,41 @@ mod tests {
                 assert_eq!(cv.get(xx, yy)[3], 255, "pixel ({xx},{yy}) alpha != 255");
             }
         }
+    }
+
+
+    #[test]
+    fn asset_line_prefers_header_and_falls_back_when_wide() {
+        let fc = FontCache::new();
+        let fonts = Fonts::new(&fc);
+        let mut model = sample_model();
+        let bal: Vec<&TipBlock> = model.blocks.iter().filter(|b| b.kind == "balance").collect();
+        // 正常宽度：账户资产并进标题区
+        let entries = build_asset_entries(&bal);
+        let grid_n = model.blocks.iter().filter(|b| b.kind == "normal").count();
+        let inner_w = card_width(grid_cols(grid_n)) - PAD_X * 2.0;
+        let label_w = measure(&fonts.ai, "今日用量");
+        assert!(
+            label_w + 20.0 + asset_line_width(&entries, &fonts) <= inner_w,
+            "示例账户资产应当能放进标题区"
+        );
+        // 撑到放不下：必须回退到底部紧凑条，且仍然正常渲染
+        for b in model.blocks.iter_mut() {
+            if b.kind == "balance" {
+                b.title = "超长账户名称非常非常长非常非常长非常非常长超长账户名称非常非常长非常非常长非常非常长".into();
+            }
+        }
+        let bal2: Vec<&TipBlock> = model.blocks.iter().filter(|b| b.kind == "balance").collect();
+        let entries2 = build_asset_entries(&bal2);
+        assert!(
+            label_w + 20.0 + asset_line_width(&entries2, &fonts) > inner_w,
+            "超长账户名应当超出标题区宽度"
+        );
+        let cv = render_tip(&model, &fc);
+        assert!(
+            (cv.h as f32) >= TIP_TARGET_H - 60.0 && (cv.h as f32) <= TIP_TARGET_H + 60.0,
+            "回退到底部条时卡片高度仍应稳定在目标附近，got {}",
+            cv.h
+        );
     }
 }
