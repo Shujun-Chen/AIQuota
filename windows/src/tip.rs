@@ -39,7 +39,7 @@ pub const MARGIN_BOTTOM: i32 = 20;
 // 卡片圆角：桌面端不做大圆角，只留一点收边
 const CARD_R: f32 = 6.0;
 
-const PAD_X: f32 = 20.0;
+const PAD_X: f32 = 14.0;
 const PAD_TOP: f32 = 16.0;
 const PAD_BOTTOM: f32 = 18.0;
 
@@ -48,9 +48,11 @@ const HEADER_BIG_H: f32 = 42.0;
 const HEADER_DIV_GAP_TOP: f32 = 16.0;
 const HEADER_DIV_GAP_BOT: f32 = 14.0;
 
-const GRID_GAP_X: f32 = 14.0;
+const GRID_GAP_X: f32 = 8.0;
 const GRID_GAP_Y: f32 = 14.0;
-const TILE_PAD_X: f32 = 13.0;
+// 列内缩进：额度卡已无底色，这层内边距不再用于「避开卡片边框」，
+// 只留一点点，列与列之间的空白就靠 GRID_GAP_X 撑开
+const TILE_PAD_X: f32 = 5.0;
 const TILE_PAD_Y: f32 = 12.0;
 const TILE_PAD_BOTTOM: f32 = 12.0;
 const TILE_HEADER_H: f32 = 19.0;
