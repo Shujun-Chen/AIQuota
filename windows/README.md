@@ -74,4 +74,4 @@ $widget = '...tools\dsh-usage-widget\dsh-usage-widget.exe'
 
 ## 数据来源
 
-各订阅用量来自其官方接口（Kimi Code、MiniMax、OpenCode Go、OpenDesign、DeepSeek 余额、WorkBuddy 积分）；今日 Token 统计读取本机 MCode 的 SQLite 账本与 Kimi Code 的会话日志（`~/.kimi-code/sessions/**/wire.jsonl`），只读访问，不上传任何本地数据。
+各订阅用量来自其官方接口（Kimi Code、MiniMax、OpenCode Go、OpenDesign、DeepSeek 余额、WorkBuddy 积分）；今日 Token 统计读取本机 harness（mavis）的 SQLite 账本（桌面端 dataDir 与 CLI 的 `~/.minimax` 两份账本跨库去重后累加，合成一个总数，不标来源）与 Kimi Code 的会话日志（`~/.kimi-code/sessions/**/wire.jsonl`），只读访问，不上传任何本地数据。
