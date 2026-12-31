@@ -715,8 +715,8 @@ fn show_headline(blk: &TipBlock) -> bool {
 }
 
 fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock, fonts: &Fonts, geo: &Geo) {
+    // 内层额度卡只留一层极淡的底色，不描边：桌面端少一层框更干净
     fill_rounded_rect(canvas, x * FS, y * FS, w * FS, h * FS, TILE_R * FS, [255, 255, 255, 11]);
-    stroke_rounded_rect(canvas, x * FS, y * FS, w * FS, h * FS, TILE_R * FS, 1.0 * FS, [255, 255, 255, 24]);
     let x0 = x + TILE_PAD_X;
     let xr = x + w - TILE_PAD_X;
     let cw = xr - x0;
