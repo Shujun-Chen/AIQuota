@@ -296,6 +296,66 @@ pub fn downsample(canvas: &Canvas, w: u32, h: u32, ss: u32) -> Canvas {
     out
 }
 
+/// 按任意比例缩放画布（面积加权平均，预乘 alpha，避免边缘发黑）。
+///
+/// 用于「整卡等比缩小」：超采样画完后一次性缩到目标尺寸，
+/// 等价于把整张卡片按比例缩小，字号、间距、图标一起变小。
+pub fn resize(canvas: &Canvas, w: u32, h: u32) -> Canvas {
+    let mut out = Canvas::new(w, h);
+    if canvas.w == 0 || canvas.h == 0 || w == 0 || h == 0 {
+        return out;
+    }
+    let sx = canvas.w as f32 / w as f32;
+    let sy = canvas.h as f32 / h as f32;
+    for y in 0..h {
+        let y0 = y as f32 * sy;
+        let y1 = (y + 1) as f32 * sy;
+        let iy0 = y0.floor() as i32;
+        let iy1 = (y1.ceil() as i32).min(canvas.h as i32);
+        for x in 0..w {
+            let x0 = x as f32 * sx;
+            let x1 = (x + 1) as f32 * sx;
+            let ix0 = x0.floor() as i32;
+            let ix1 = (x1.ceil() as i32).min(canvas.w as i32);
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            let mut a = 0.0f32;
+            let mut n = 0.0f32;
+            for py in iy0..iy1 {
+                let ch = (y1.min(py as f32 + 1.0) - y0.max(py as f32)).max(0.0);
+                if ch <= 0.0 {
+                    continue;
+                }
+                for px in ix0..ix1 {
+                    let cw = (x1.min(px as f32 + 1.0) - x0.max(px as f32)).max(0.0);
+                    if cw <= 0.0 {
+                        continue;
+                    }
+                    let wgt = cw * ch;
+                    let c = canvas.get(px, py);
+                    let af = c[3] as f32 / 255.0;
+                    r += c[0] as f32 * af * wgt;
+                    g += c[1] as f32 * af * wgt;
+                    b += c[2] as f32 * af * wgt;
+                    a += af * wgt;
+                    n += wgt;
+                }
+            }
+            if n == 0.0 || a <= 0.0 {
+                out.put(x as i32, y as i32, [0, 0, 0, 0]);
+            } else {
+                let oa = (a / n * 255.0).round().clamp(0.0, 255.0) as u8;
+                let or_ = (r / a).round().clamp(0.0, 255.0) as u8;
+                let og = (g / a).round().clamp(0.0, 255.0) as u8;
+                let ob = (b / a).round().clamp(0.0, 255.0) as u8;
+                out.put(x as i32, y as i32, [or_, og, ob, oa]);
+            }
+        }
+    }
+    out
+}
+
 /// 导出为 32 位 BMP（无外部依赖，便于外部转 PNG 校对）。
 pub fn save_bmp(canvas: &Canvas, path: &str) -> std::io::Result<()> {
     use std::io::Write;

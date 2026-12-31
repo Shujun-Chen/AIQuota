@@ -11,7 +11,7 @@
 //! 约束：卡片内部最终像素 alpha 一律为 255（分层窗口半透明洞的历史坑）；
 //! 仅卡片外圈的柔和投影使用 alpha < 255，画在透明像素上，预乘合成干净。
 
-use crate::canvas::{downsample, draw_line, fill_circle, fill_rect, fill_rounded_rect, stroke_rounded_rect, Canvas};
+use crate::canvas::{draw_line, fill_circle, fill_rect, fill_rounded_rect, resize, stroke_rounded_rect, Canvas};
 use crate::font::{FontCache, LoadedFont};
 use crate::icons::draw_brand_icon_ss as draw_brand_icon;
 use crate::model::{TipBlock, TipModel, TipRow};
@@ -28,9 +28,13 @@ const M_LEFT: f32 = 12.0;
 const M_RIGHT: f32 = 12.0;
 const M_TOP: f32 = 10.0;
 const M_BOTTOM: f32 = 22.0;
-/// 供 main.rs 窗口定位扣除透明投影边距。
-pub const MARGIN_LEFT: i32 = 12;
-pub const MARGIN_BOTTOM: i32 = 22;
+/// 整张卡片等比缩小的系数：卡片内容（字号、间距、图标）整体变小，
+/// 不是只改卡片尺寸。1.0 = 不缩。
+const TIP_SCALE: f32 = 0.9;
+
+/// 供 main.rs 窗口定位扣除透明投影边距（已按 TIP_SCALE 折算）。
+pub const MARGIN_LEFT: i32 = 11;
+pub const MARGIN_BOTTOM: i32 = 20;
 
 // 卡片圆角：桌面端不做大圆角，只留一点收边
 const CARD_R: f32 = 6.0;
@@ -1353,7 +1357,13 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     // 外圈描边（1 逻辑像素白色微光）
     stroke_rounded_rect(&mut canvas, M_LEFT * FS, M_TOP * FS, card_w * FS, card_h * FS, CARD_R * FS, 1.0 * FS, [255, 255, 255, 40]);
 
-    downsample(&canvas, tw, th, SS_TIP)
+    // 整卡等比缩小：超采样画完后一次性缩到目标尺寸，
+    // 字号、间距、图标随卡片一起变小
+    resize(
+        &canvas,
+        (tw as f32 * TIP_SCALE).round() as u32,
+        (th as f32 * TIP_SCALE).round() as u32,
+    )
 }
 
 #[cfg(test)]
@@ -1506,10 +1516,10 @@ mod tests {
         let model = sample_model();
         let cv = render_tip(&model, &fc);
         let grid_n = model.blocks.iter().filter(|b| b.kind == "normal").count();
-        let expect_w = (card_width(grid_cols(grid_n)) + M_LEFT + M_RIGHT).round() as u32;
+        let expect_w = ((card_width(grid_cols(grid_n)) + M_LEFT + M_RIGHT) * TIP_SCALE).round() as u32;
         assert_eq!(cv.w, expect_w);
         // 高度自适应：样例内容应落在目标高度附近（不是越压越高，也不是压过头）
-        let th = TIP_TARGET_H;
+        let th = TIP_TARGET_H * TIP_SCALE;
         assert!(
             (cv.h as f32) >= th - 40.0 && (cv.h as f32) <= th + 40.0,
             "card height should stay near the {}px target, got {}",
@@ -1555,8 +1565,9 @@ mod tests {
             "超长账户名应当超出标题区宽度"
         );
         let cv = render_tip(&model, &fc);
+        let th = TIP_TARGET_H * TIP_SCALE;
         assert!(
-            (cv.h as f32) >= TIP_TARGET_H - 60.0 && (cv.h as f32) <= TIP_TARGET_H + 60.0,
+            (cv.h as f32) >= th - 60.0 && (cv.h as f32) <= th + 60.0,
             "回退到底部条时卡片高度仍应稳定在目标附近，got {}",
             cv.h
         );
