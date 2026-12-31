@@ -49,7 +49,6 @@ const GRID_GAP_Y: f32 = 14.0;
 const TILE_PAD_X: f32 = 13.0;
 const TILE_PAD_Y: f32 = 12.0;
 const TILE_PAD_BOTTOM: f32 = 12.0;
-const TILE_R: f32 = 8.0;
 const TILE_HEADER_H: f32 = 19.0;
 const TILE_HEADER_GAP: f32 = 8.0;
 const TILE_BAND_H: f32 = 30.0;
@@ -714,9 +713,8 @@ fn show_headline(blk: &TipBlock) -> bool {
     !blk.rows.iter().any(|r| r.fill.is_some()) && !blk.headline.is_empty()
 }
 
-fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, h: f32, blk: &TipBlock, fonts: &Fonts, geo: &Geo) {
-    // 内层额度卡只留一层极淡的底色，不描边：桌面端少一层框更干净
-    fill_rounded_rect(canvas, x * FS, y * FS, w * FS, h * FS, TILE_R * FS, [255, 255, 255, 11]);
+fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, blk: &TipBlock, fonts: &Fonts, geo: &Geo) {
+    // 内层额度卡不画底也不描边：纯靠排版（列间距 + 标题/彩条）分区
     let x0 = x + TILE_PAD_X;
     let xr = x + w - TILE_PAD_X;
     let cw = xr - x0;
@@ -1306,7 +1304,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
                 } else {
                     (x0 + c as f32 * (tile_w + GRID_GAP_X), tile_w)
                 };
-                draw_tile(&mut canvas, tx, cy, tw, rh, grid_blocks[*i], &fonts, &geo);
+                draw_tile(&mut canvas, tx, cy, tw, grid_blocks[*i], &fonts, &geo);
             }
             cy += rh + if r + 1 < grid_rows { geo.grid_gap_y } else { 0.0 };
         }
