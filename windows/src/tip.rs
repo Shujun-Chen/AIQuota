@@ -32,7 +32,8 @@ const M_BOTTOM: f32 = 22.0;
 pub const MARGIN_LEFT: i32 = 12;
 pub const MARGIN_BOTTOM: i32 = 22;
 
-const CARD_R: f32 = 16.0;
+// 卡片圆角：桌面端不做大圆角，只留一点收边
+const CARD_R: f32 = 6.0;
 
 const PAD_X: f32 = 20.0;
 const PAD_TOP: f32 = 16.0;
@@ -48,7 +49,7 @@ const GRID_GAP_Y: f32 = 14.0;
 const TILE_PAD_X: f32 = 13.0;
 const TILE_PAD_Y: f32 = 12.0;
 const TILE_PAD_BOTTOM: f32 = 12.0;
-const TILE_R: f32 = 12.0;
+const TILE_R: f32 = 8.0;
 const TILE_HEADER_H: f32 = 19.0;
 const TILE_HEADER_GAP: f32 = 8.0;
 const TILE_BAND_H: f32 = 30.0;
