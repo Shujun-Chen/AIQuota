@@ -73,9 +73,7 @@ const ASSET_GAP_NAME: f32 = 4.0;
 const ASSET_GAP_VAL: f32 = 8.0;
 const ASSET_SEP: f32 = 14.0;
 
-// 卡片最底部：更新时间（小字，右下角）
-const FOOT_GAP: f32 = 6.0;
-const FOOT_LINE_H: f32 = 12.0;
+// 更新时间不再单独占一行：放到标题行右上角
 
 const TOK_ITEM_H: f32 = 16.0;
 
@@ -1226,15 +1224,12 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
             balance_notes_height(&balances, &fonts, inner_w, geo)
         }
     };
-    // 右下角更新时间行
-    let foot_h = if model.footer.is_empty() { 0.0 } else { FOOT_GAP + FOOT_LINE_H };
     let body_h = |geo: &Geo, g: f32, b: f32, t: f32| -> f32 {
         geo.pad_top + HEADER_LABEL_H + HEADER_BIG_H + geo.div_gap_top + 1.0 + geo.div_gap_bot
             + g
             + b
             + t
             + notes_h(geo)
-            + foot_h
             + geo.pad_bottom
     };
     let geo_full = Geo::new(1.0);
@@ -1271,7 +1266,6 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     y += bal_h;
     y += tok_h;
     y += notes_h(&geo);
-    y += foot_h;
     y += geo.pad_bottom;
     let card_bottom = y;
     let card_h = card_bottom - M_TOP;
@@ -1286,6 +1280,10 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     let mut cy = M_TOP + geo.pad_top;
     let label_base = cy + 13.5;
     draw_baseline(&mut canvas, &fonts.ai, x0, label_base, "今日用量", [206, 214, 238, 255]);
+    // 更新时间放在标题行右上角：不单独占一行
+    if !model.footer.is_empty() {
+        draw_right_baseline(&mut canvas, &fonts.foot, xr, label_base, &model.footer, MUTED);
+    }
     cy += HEADER_LABEL_H;
     let big_base = cy + 36.0;
     draw_baseline(&mut canvas, &fonts.big, x0 - 1.0, big_base, &big_num, INK);
@@ -1347,13 +1345,7 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
 
     // 余额/积分的备注（错误提示、到期提示等）：标题区模式下另起小字
     if assets_fit && !balances.is_empty() {
-        cy += draw_balance_notes(&mut canvas, x0, cy, inner_w, &balances, &fonts, &geo);
-    }
-
-    // 右下角：更新时间（小字）
-    if !model.footer.is_empty() {
-        cy += FOOT_GAP;
-        draw_right_baseline(&mut canvas, &fonts.foot, xr, cy + FOOT_LINE_H - 3.0, &model.footer, FAINT);
+        draw_balance_notes(&mut canvas, x0, cy, inner_w, &balances, &fonts, &geo);
     }
 
     // 外圈描边（1 逻辑像素白色微光）
