@@ -713,7 +713,7 @@ fn show_headline(blk: &TipBlock) -> bool {
     !blk.rows.iter().any(|r| r.fill.is_some()) && !blk.headline.is_empty()
 }
 
-fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, blk: &TipBlock, fonts: &Fonts, geo: &Geo) {
+fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, blk: &TipBlock, fonts: &Fonts, geo: &Geo, spark_bottom: f32) {
     // 内层额度卡不画底也不描边：纯靠排版（列间距 + 标题/彩条）分区
     let x0 = x + TILE_PAD_X;
     let xr = x + w - TILE_PAD_X;
@@ -838,8 +838,9 @@ fn draw_tile(canvas: &mut Canvas, x: f32, y: f32, w: f32, blk: &TipBlock, fonts:
     }
 
     // 7 日用量折线图（简约：一条折线 + 末端一个小点表示「今天」）
+    // 按行底对齐：内容少的列（如 Kimi）不会把折线顶上来
     if blk.series.iter().any(|v| v.is_finite()) {
-        draw_sparkline(canvas, x0, cy + 6.0, cw, geo.spark_h, &blk.series, acc_ink);
+        draw_sparkline(canvas, x0, spark_bottom - geo.spark_h, cw, geo.spark_h, &blk.series, acc_ink);
     }
 }
 
@@ -1298,13 +1299,29 @@ pub fn render_tip(model: &TipModel, fonts: &FontCache) -> Canvas {
     if n_grid > 0 {
         for (r, items) in row_items.iter().enumerate() {
             let rh = row_heights[r];
+            // 同一行里，所有折线图共用一条底边：取本行「有折线」的卡里
+            // 内容最高的那张，其余列的折线补空距后与之对齐
+            let mut spark_rel: Option<f32> = None;
+            for (i, span) in items {
+                let blk = grid_blocks[*i];
+                if !blk.series.iter().any(|v| v.is_finite()) {
+                    continue;
+                }
+                let cw = if *span { inner_w - TILE_PAD_X * 2.0 } else { tile_cw };
+                let content_bottom = tile_height(blk, &fonts, cw, &geo) - geo.tile_pad_bottom;
+                spark_rel = Some(match spark_rel {
+                    Some(v) => v.max(content_bottom),
+                    None => content_bottom,
+                });
+            }
+            let spark_bottom = cy + spark_rel.unwrap_or(0.0);
             for (c, (i, span)) in items.iter().enumerate() {
                 let (tx, tw) = if *span {
                     (x0, inner_w)
                 } else {
                     (x0 + c as f32 * (tile_w + GRID_GAP_X), tile_w)
                 };
-                draw_tile(&mut canvas, tx, cy, tw, grid_blocks[*i], &fonts, &geo);
+                draw_tile(&mut canvas, tx, cy, tw, grid_blocks[*i], &fonts, &geo, spark_bottom);
             }
             cy += rh + if r + 1 < grid_rows { geo.grid_gap_y } else { 0.0 };
         }
