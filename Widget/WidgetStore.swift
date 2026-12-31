@@ -44,9 +44,10 @@ final class WidgetStore: ObservableObject {
         async let allRemote = Providers.fetchAllDisplayed()
         async let tokensTask = Task.detached(priority: .utility) { TokenCollector.collect() }.value
         async let odTask = OpenDesignPreflight.fetch()
+        async let wbTask = WorkBuddyProvider.fetch()
         async let seriesTask = needSeries ? Task.detached(priority: .utility) { TokenCollector.collectDailySeries(days: 7) }.value : nil
 
-        let (results, tok, od, seriesNew) = await (allRemote, tokensTask, odTask, seriesTask)
+        let (results, tok, od, wb, seriesNew) = await (allRemote, tokensTask, odTask, wbTask, seriesTask)
         if let seriesNew {
             seriesCache = seriesNew
             seriesAt = Date()
@@ -69,6 +70,9 @@ final class WidgetStore: ObservableObject {
         }
         if let od {
             adapted.append(od)
+        }
+        if let wb {
+            adapted.append(wb)
         }
         self.subscriptions = orderWidgetSubscriptions(adapted)
         self.tokens = tok

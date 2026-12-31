@@ -251,6 +251,7 @@ struct BrandIconView: View {
         m["minimax"] = BrandIconGeometry(def: BrandIconCatalog.minimax)
         m["deepseek"] = BrandIconGeometry(def: BrandIconCatalog.deepseek)
         m["opencode"] = BrandIconGeometry(def: BrandIconCatalog.opencode)
+        m["workbuddy"] = BrandIconGeometry(def: BrandIconCatalog.workbuddy)
         return m
     }()
 
@@ -260,6 +261,7 @@ struct BrandIconView: View {
                 : iconKey == "opendesign" ? BrandIconCatalog.opendesign
                 : iconKey == "minimax" ? BrandIconCatalog.minimax
                 : iconKey == "deepseek" ? BrandIconCatalog.deepseek
+                : iconKey == "workbuddy" ? BrandIconCatalog.workbuddy
                 : BrandIconCatalog.opencode
             if let g = Self.cache[iconKey] {
                 g.path(in: CGRect(origin: .zero, size: geo.size))

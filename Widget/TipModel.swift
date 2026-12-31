@@ -122,6 +122,7 @@ enum TipPalette {
         case "opencode": c = (94, 200, 255)
         case "opendesign": c = (95, 227, 176)
         case "deepseek": c = (124, 155, 255)
+        case "workbuddy": c = (0, 200, 133)
         default: c = (176, 186, 214)
         }
         return Color(red: c.0/255, green: c.1/255, blue: c.2/255)
